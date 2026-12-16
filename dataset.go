@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -31,8 +32,10 @@ type Dataset struct {
 	// sorted.
 	Coords, DataVars []string
 
-	src     Source
-	indexes map[string]*Index
+	src Source
+	// indexes holds the indexes read, or being read, by dimension.
+	indexMu sync.Mutex
+	indexes map[string]*indexLoad
 	// parentAttrs are the attributes of the groups whose proj and spatial
 	// properties the dataset's arrays also inherit (a multiscales level's
 	// layout entry and multiscales group), nearest first.

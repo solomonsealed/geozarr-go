@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"regexp"
 	"sort"
 	"strconv"
@@ -60,11 +61,60 @@ type Index struct {
 // Len returns the number of labels.
 func (ix *Index) Len() int { return ix.n }
 
-// Index returns the index of dimension dim, read from its coordinate.
+// An indexLoad is an index being read, or read: done is closed when the
+// read ends, leaving ix nil if it failed.
+type indexLoad struct {
+	done chan struct{}
+	ix   *Index
+}
+
+// Index returns the index of dimension dim, read from its coordinate. It
+// may be called from several goroutines: the first call for a dimension
+// reads the coordinate and the others wait for it, or read it themselves
+// if that read fails (its context may have been cancelled).
 func (ds *Dataset) Index(ctx context.Context, dim string) (*Index, error) {
-	if ix, ok := ds.indexes[dim]; ok {
-		return ix, nil
+	for {
+		ds.indexMu.Lock()
+		ld, loading := ds.indexes[dim]
+		if !loading {
+			if ds.indexes == nil {
+				ds.indexes = map[string]*indexLoad{}
+			}
+			ld = &indexLoad{done: make(chan struct{})}
+			ds.indexes[dim] = ld
+		}
+		ds.indexMu.Unlock()
+		if !loading {
+			return ds.loadIndex(ctx, dim, ld)
+		}
+		select {
+		case <-ld.done:
+			if ld.ix != nil {
+				return ld.ix, nil
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
+}
+
+// loadIndex reads the index of dimension dim for ld, forgetting ld if
+// the read fails so that a later call reads it again.
+func (ds *Dataset) loadIndex(ctx context.Context, dim string, ld *indexLoad) (ix *Index, err error) {
+	defer func() {
+		ds.indexMu.Lock()
+		if ix == nil {
+			delete(ds.indexes, dim)
+		}
+		ld.ix = ix
+		ds.indexMu.Unlock()
+		close(ld.done)
+	}()
+	return ds.readIndex(ctx, dim)
+}
+
+// readIndex reads the index of dimension dim.
+func (ds *Dataset) readIndex(ctx context.Context, dim string) (*Index, error) {
 	v := ds.Variables[dim]
 	if v == nil || len(v.Dims) != 1 || v.Dims[0] != dim {
 		return nil, fmt.Errorf("geozarr: no index for dimension %q (it has no coordinate)", dim)
@@ -73,15 +123,7 @@ func (ds *Dataset) Index(ctx context.Context, dim string) (*Index, error) {
 	if err != nil {
 		return nil, err
 	}
-	ix, err := NewIndex(dim, d)
-	if err != nil {
-		return nil, err
-	}
-	if ds.indexes == nil {
-		ds.indexes = map[string]*Index{}
-	}
-	ds.indexes[dim] = ix
-	return ix, nil
+	return NewIndex(dim, d)
 }
 
 // NewIndex makes an index of decoded coordinate values.
@@ -218,9 +260,13 @@ func cmpOrdered[T int64 | uint64](x, y T) int {
 // datetimes and timedeltas, as int64 counts), str for strings. Labels that
 // cannot be in the index (wrong type) have bad set.
 type label struct {
-	num   float64
+	num float64
+	// exact marks an integer (or a time), held exactly by inum, or by
+	// unum (with big set) above math.MaxInt64.
+	exact bool
 	inum  int64
-	exact bool // inum holds the value exactly (integers, times)
+	unum  uint64
+	big   bool
 	str   string
 	nan   bool
 	bad   bool
@@ -272,60 +318,90 @@ func (ix *Index) convert(v any) label {
 		}
 		return label{bad: true}
 	}
-	f, i, exact, ok := numberLabel(v)
+	l, ok := numberLabel(v)
 	if !ok {
 		return label{bad: true}
 	}
 	if ix.kind == 'f' {
 		// xarray casts labels to a float coordinate's type.
-		f = roundFloat(f, ix.size)
-		if exact {
-			f = bigToFloatInt(i, ix.size)
+		f := roundFloat(l.num, ix.size)
+		if l.exact {
+			f = intToFloat(l, ix.size)
 		}
 		return label{num: f, nan: math.IsNaN(f)}
 	}
-	return label{num: f, inum: i, exact: exact, nan: math.IsNaN(f)}
+	return l
 }
 
-func bigToFloatInt(i int64, size int) float64 {
-	if size == 4 {
-		return float64(float32(i))
+// intToFloat converts an integer label to a float of size bytes, rounding
+// once.
+func intToFloat(l label, size int) float64 {
+	switch {
+	case size == 4 && l.big:
+		return float64(float32(l.unum))
+	case size == 4:
+		return float64(float32(l.inum))
+	case l.big:
+		return roundFloat(float64(l.unum), size)
 	}
-	return roundFloat(float64(i), size)
+	return roundFloat(float64(l.inum), size)
 }
 
-// numberLabel returns a numeric label as float64, and as int64 when it is
-// an integer.
-func numberLabel(v any) (float64, int64, bool, bool) {
+// numberLabel converts a numeric label, keeping integers of the int64 and
+// uint64 ranges exact (as pandas compares them).
+func numberLabel(v any) (label, bool) {
 	switch x := v.(type) {
 	case int:
-		return float64(x), int64(x), true, true
+		return intLabel(int64(x)), true
 	case int8:
-		return float64(x), int64(x), true, true
+		return intLabel(int64(x)), true
 	case int16:
-		return float64(x), int64(x), true, true
+		return intLabel(int64(x)), true
 	case int32:
-		return float64(x), int64(x), true, true
+		return intLabel(int64(x)), true
 	case int64:
-		return float64(x), x, true, true
+		return intLabel(x), true
+	case uint:
+		return uintLabel(uint64(x)), true
 	case uint8:
-		return float64(x), int64(x), true, true
+		return intLabel(int64(x)), true
 	case uint16:
-		return float64(x), int64(x), true, true
+		return intLabel(int64(x)), true
 	case uint32:
-		return float64(x), int64(x), true, true
+		return intLabel(int64(x)), true
 	case uint64:
-		if x <= math.MaxInt64 {
-			return float64(x), int64(x), true, true
-		}
-		return float64(x), 0, false, true
+		return uintLabel(x), true
 	case float32:
-		f := float64(x)
-		return f, int64(f), f == math.Trunc(f) && math.Abs(f) < 1<<63, true
+		return floatLabel(float64(x)), true
 	case float64:
-		return x, int64(x), x == math.Trunc(x) && math.Abs(x) < 1<<63, true
+		return floatLabel(x), true
 	}
-	return 0, 0, false, false
+	return label{}, false
+}
+
+func intLabel(x int64) label {
+	return label{num: float64(x), inum: x, exact: true}
+}
+
+func uintLabel(x uint64) label {
+	if x <= math.MaxInt64 {
+		return intLabel(int64(x))
+	}
+	return label{num: float64(x), unum: x, big: true, exact: true}
+}
+
+// floatLabel is a float label, exact if it is an integer of the int64 or
+// uint64 range.
+func floatLabel(f float64) label {
+	switch {
+	case f != math.Trunc(f): // a fraction, or NaN
+		return label{num: f, nan: math.IsNaN(f)}
+	case f >= -0x1p63 && f < 0x1p63:
+		return intLabel(int64(f))
+	case f >= 0x1p63 && f < 0x1p64:
+		return uintLabel(uint64(f))
+	}
+	return label{num: f} // an infinity, or beyond every integer label
 }
 
 func timeToNanos(t time.Time) (int64, bool) {
@@ -346,22 +422,90 @@ func (ix *Index) cmpLabel(k int, l label) (int, bool) {
 		return cmpFloat(ix.f[k], l.num), true
 	case 'U':
 		return strings.Compare(ix.s[k], l.str), true
-	case 'u':
-		if l.exact && l.inum >= 0 {
-			return cmpOrdered(ix.u[k], uint64(l.inum)), true
-		}
-		return cmpFloat(float64(ix.u[k]), l.num), !l.nan
 	}
 	if (ix.kind == 'M' || ix.kind == 'm') && ix.i[k] == nat {
 		return 0, false
 	}
-	if l.exact {
-		return cmpOrdered(ix.i[k], l.inum), true
-	}
-	if l.nan {
+	switch {
+	case l.exact:
+		return ix.intAt(k).cmp(l.integer()), true
+	case l.nan:
 		return 0, false
 	}
-	return cmpFloat(float64(ix.i[k]), l.num), true
+	return cmpI128Float(ix.intAt(k), l.num), true
+}
+
+// intAt returns label k of an index of integers, datetimes or timedeltas.
+func (ix *Index) intAt(k int) i128 {
+	if ix.kind == 'u' {
+		return u128(ix.u[k])
+	}
+	return i128Of(ix.i[k])
+}
+
+// integer returns an exact label.
+func (l label) integer() i128 {
+	if l.big {
+		return u128(l.unum)
+	}
+	return i128Of(l.inum)
+}
+
+// An i128 is a 128-bit two's complement integer, hi·2⁶⁴ + lo: wide enough
+// for every int64 and uint64 label and the distances between them.
+type i128 struct {
+	hi int64
+	lo uint64
+}
+
+func i128Of(x int64) i128 { return i128{hi: x >> 63, lo: uint64(x)} }
+
+func u128(x uint64) i128 { return i128{lo: x} }
+
+func (a i128) sub(b i128) i128 {
+	lo, borrow := bits.Sub64(a.lo, b.lo, 0)
+	return i128{hi: a.hi - b.hi - int64(borrow), lo: lo}
+}
+
+func (a i128) abs() i128 {
+	if a.hi < 0 {
+		return i128{}.sub(a)
+	}
+	return a
+}
+
+func (a i128) cmp(b i128) int {
+	if c := cmpOrdered(a.hi, b.hi); c != 0 {
+		return c
+	}
+	return cmpOrdered(a.lo, b.lo)
+}
+
+// cmpI128Float compares an integer with a float that is not NaN, exactly.
+func cmpI128Float(a i128, f float64) int {
+	switch {
+	case f >= 0x1p126:
+		return -1
+	case f < -0x1p126:
+		return 1
+	}
+	t := math.Floor(f)
+	if c := a.cmp(i128OfFloat(t)); c != 0 {
+		return c
+	}
+	if f > t {
+		return -1
+	}
+	return 0
+}
+
+// i128OfFloat converts an integral float of magnitude at most 2¹²⁶.
+func i128OfFloat(t float64) i128 {
+	if t < 0 {
+		return i128{}.sub(i128OfFloat(-t))
+	}
+	hi := math.Floor(t / 0x1p64)
+	return i128{hi: int64(hi), lo: uint64(t - hi*0x1p64)}
 }
 
 // equalAt reports whether label k equals l (NaN matching NaN, as pandas
@@ -374,25 +518,53 @@ func (ix *Index) equalAt(k int, l label) bool {
 	return ok && c == 0
 }
 
+// A dist is the distance between two labels: exact between integers (and
+// times), a float otherwise.
+type dist struct {
+	exact bool
+	i     i128
+	f     float64
+}
+
+// less compares two distances from one label (or with orEqual, reports
+// a <= b).
+func (a dist) less(b dist, orEqual bool) bool {
+	if a.exact {
+		c := a.i.cmp(b.i)
+		return c < 0 || orEqual && c == 0
+	}
+	if orEqual {
+		return a.f <= b.f
+	}
+	return a.f < b.f
+}
+
+// within reports whether the distance is at most tol.
+func (a dist) within(tol float64) bool {
+	if a.exact {
+		return !math.IsNaN(tol) && cmpI128Float(a.i, tol) <= 0
+	}
+	return a.f <= tol
+}
+
 // distance returns |label k - l|, as pandas computes it for nearest and
-// tolerance (in the index's units for times).
-func (ix *Index) distance(k int, l label) float64 {
+// tolerance (in the index's units for times), but without overflowing
+// (pandas subtracts unsigned integers with wraparound, so that on an index
+// [0, 10] the nearest label to 1 is 10).
+func (ix *Index) distance(k int, l label) dist {
 	switch ix.kind {
 	case 'f':
-		return math.Abs(ix.f[k] - l.num)
-	case 'u':
-		return math.Abs(float64(ix.u[k]) - l.num)
-	case 'i', 'M', 'm':
-		if l.exact {
-			d := ix.i[k] - l.inum
-			if d < 0 {
-				d = -d
-			}
-			return float64(d)
-		}
-		return math.Abs(float64(ix.i[k]) - l.num)
+		return dist{f: math.Abs(ix.f[k] - l.num)}
+	case 'U':
+		return dist{f: math.NaN()}
 	}
-	return math.NaN()
+	if l.exact {
+		return dist{exact: true, i: ix.intAt(k).sub(l.integer()).abs()}
+	}
+	if ix.kind == 'u' {
+		return dist{f: math.Abs(float64(ix.u[k]) - l.num)}
+	}
+	return dist{f: math.Abs(float64(ix.i[k]) - l.num)}
 }
 
 // cmpTotal compares label k with l in NumPy's sort order, where NaN (and
@@ -545,6 +717,14 @@ func (ix *Index) getIndexer(labels []any, method string, tolerance any) ([]int, 
 	default:
 		return nil, fmt.Errorf("geozarr: invalid fill method %q", method)
 	}
+	out := make([]int, len(labels))
+	if ix.n == 0 {
+		// No label has a candidate, whatever the method (as in pandas).
+		for j := range out {
+			out[j] = -1
+		}
+		return out, nil
+	}
 	if method != "" && !ix.increasing && !ix.decreasing {
 		return nil, fmt.Errorf("geozarr: index %q must be monotonic increasing or decreasing", ix.Dim)
 	}
@@ -555,7 +735,6 @@ func (ix *Index) getIndexer(labels []any, method string, tolerance any) ([]int, 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]int, len(labels))
 	for j, v := range labels {
 		l := ix.convert(v)
 		out[j] = -1
@@ -584,17 +763,13 @@ func (ix *Index) getIndexer(labels []any, method string, tolerance any) ([]int, 
 				return k
 			}
 			dl, dr := ix.distance(at(left), l), ix.distance(at(right), l)
-			pickLeft := dl < dr
-			if !ix.increasing {
-				pickLeft = dl <= dr
-			}
-			if pickLeft || right == -1 {
+			if dl.less(dr, !ix.increasing) || right == -1 {
 				out[j] = left
 			} else {
 				out[j] = right
 			}
 		}
-		if hasTol && method != "" && out[j] >= 0 && !(ix.distance(out[j], l) <= tol) {
+		if hasTol && method != "" && out[j] >= 0 && !ix.distance(out[j], l).within(tol) {
 			out[j] = -1
 		}
 	}
@@ -632,11 +807,11 @@ func (ix *Index) tolerance(t any) (float64, bool, error) {
 		}
 		return float64(int64(d)) / float64(nsPerUnit[ix.unitOrNs()]), true, nil
 	}
-	f, _, _, ok := numberLabel(t)
+	l, ok := numberLabel(t)
 	if !ok {
 		return 0, false, fmt.Errorf("geozarr: invalid tolerance %v", t)
 	}
-	return f, true, nil
+	return l.num, true, nil
 }
 
 func (ix *Index) unitOrNs() string {
@@ -848,11 +1023,29 @@ func labelList(v any) ([]any, bool) {
 		return toAnyList(x), true
 	case []int:
 		return toAnyList(x), true
+	case []int8:
+		return toAnyList(x), true
+	case []int16:
+		return toAnyList(x), true
+	case []int32:
+		return toAnyList(x), true
 	case []int64:
+		return toAnyList(x), true
+	case []uint:
+		return toAnyList(x), true
+	case []uint8:
+		return toAnyList(x), true
+	case []uint16:
+		return toAnyList(x), true
+	case []uint32:
+		return toAnyList(x), true
+	case []uint64:
 		return toAnyList(x), true
 	case []string:
 		return toAnyList(x), true
 	case []time.Time:
+		return toAnyList(x), true
+	case []time.Duration:
 		return toAnyList(x), true
 	}
 	return nil, false
@@ -871,7 +1064,7 @@ func toAnyList[T any](v []T) []any {
 // dropped, unless the label matches a run of equal labels or is a partial
 // date string), a list of labels, a LabelSlice, or a []bool mask. The
 // result maps the dimensions to zarr-go selectors, for Variable.Read via
-// Selectors.
+// Selectors. It may be called from several goroutines.
 func (ds *Dataset) Sel(ctx context.Context, labels map[string]any, opts *SelOptions) (map[string]zarr.DimSelector, error) {
 	if opts == nil {
 		opts = &SelOptions{}

@@ -155,6 +155,12 @@ Each variable's `Read` and `ReadRegion` decode values as
 - duplicate labels;
 - the `nearest`, `pad` and `backfill` methods, with tolerances.
 
+Integer labels compare exactly over the whole `int64` and `uint64` range,
+and `nearest` and tolerances measure distances exactly, where pandas
+computes them in the index's integer type and they wrap around (on an
+unsigned index `[0, 10]`, pandas finds 10 nearest to 1). A `Dataset` can
+select from several goroutines; each index is read once.
+
 ### Conventions
 
 `ProjConvention`, `SpatialConvention` and `MultiscalesConvention` handle
