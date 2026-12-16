@@ -154,28 +154,43 @@ func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *Wri
 	if w.format == 0 {
 		w.format = 3
 	}
-	w.dims = map[string]uint64{}
 	for _, v := range ds.Variables {
 		if v.Name == "" {
 			return nil, fmt.Errorf("geozarr: invalid name '' for a variable: names must have at least one character")
 		}
+	}
+	var err error
+	if w.dims, err = ds.dimLengths(); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// dimLengths checks that the dataset is one xarray can hold: each
+// variable's dimensions name the axes of its values, the variables agree
+// on the dimensions' lengths, and a variable named after a dimension is
+// its coordinate. It returns the lengths.
+func (ds *DatasetSpec) dimLengths() (map[string]uint64, error) {
+	dims := map[string]uint64{}
+	from := map[string]string{}
+	for _, v := range ds.Variables {
 		shape := v.shape()
 		if len(shape) != len(v.Dims) {
-			return nil, fmt.Errorf("geozarr: variable %q has %d dimensions for values of shape %v", v.Name, len(v.Dims), shape)
+			return nil, fmt.Errorf("geozarr: variable %q has dimensions %v for values of shape %v", v.Name, v.Dims, shape)
 		}
 		for i, d := range v.Dims {
-			if n, ok := w.dims[d]; ok && n != shape[i] {
-				return nil, fmt.Errorf("geozarr: conflicting sizes for dimension %q: length %d and %d", d, n, shape[i])
+			if n, ok := dims[d]; ok && n != shape[i] {
+				return nil, fmt.Errorf("geozarr: conflicting sizes for dimension %q: length %d in %q and %d in %q", d, n, from[d], shape[i], v.Name)
 			}
-			w.dims[d] = shape[i]
+			dims[d], from[d] = shape[i], v.Name
 		}
 	}
 	for _, v := range ds.Variables {
-		if _, isDim := w.dims[v.Name]; isDim && !slices.Equal(v.Dims, []string{v.Name}) {
+		if _, isDim := dims[v.Name]; isDim && !slices.Equal(v.Dims, []string{v.Name}) {
 			return nil, fmt.Errorf("geozarr: variable %q has the name of a dimension but dimensions %v", v.Name, v.Dims)
 		}
 	}
-	return w, nil
+	return dims, nil
 }
 
 func (v *VariableSpec) shape() []uint64 {

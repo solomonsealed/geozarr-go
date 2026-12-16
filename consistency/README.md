@@ -162,6 +162,14 @@ them, and each place is commented in the tests:
   neighbour, or make the index look non-unique. Go compares integers and
   floats exactly. `TestSel`'s only integer coordinate is small and signed,
   so none reaches this; `index_test.go` covers it.
+- **Go refuses grid mapping names that would replace data.** rioxarray's
+  `write_crs` and `write_transform` replace whatever variable the name
+  names, a data variable included, with the scalar grid mapping, and
+  `write_transform` writes `GeoTransform` to a dimension coordinate of
+  that name. Go refuses names of dimensions and of variables other than
+  scalar coordinates and grid mappings. The generated datasets have no
+  variables of the generated names but scalar coordinates, so none
+  reaches this.
 
 ## Wire format
 

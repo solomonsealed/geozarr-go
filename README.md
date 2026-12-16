@@ -275,7 +275,14 @@ rioxarray's `write_crs` and `write_transform` do: in a CF grid mapping
 variable (`crs_wkt`, `spatial_ref`, the CF parameters and `GeoTransform`),
 or with `GeoOptions{Zarr: true}` as the proj and spatial conventions'
 attributes. CRSs from built-in codes are written with the WKT GDAL writes
-for them; CRSs from CF grid mappings as pyproj exports them.
+for them; CRSs from CF grid mappings as pyproj exports them. Unlike
+rioxarray, they refuse a grid mapping name that would replace a dimension
+or a variable other than a scalar coordinate or grid mapping (rioxarray
+replaces a data variable of that name).
+
+`Write`, `WriteCRS`, `WriteTransform` and `BuildPyramid` refuse a dataset
+xarray could not hold, naming the variable at fault: dimensions that do not
+match its values' shape, or two lengths for one dimension.
 
 `Convention.InsertAttrs` inserts a convention's properties into ordered
 attributes as zarr-cm's `insert` does, keeping its key order.
