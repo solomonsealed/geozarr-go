@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"slices"
 	"testing"
+	"time"
 
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -158,6 +161,109 @@ func TestMultiscalesComposedScales(t *testing.T) {
 	if l, _ := m.LevelFor(59); l.Asset != "b" {
 		t.Errorf("LevelFor(59) = %s", l.Asset)
 	}
+}
+
+// Scales and transforms that give no usable cell size leave the level
+// unknown, and resolving the others ends.
+func TestMultiscalesUnusableScales(t *testing.T) {
+	cells := func(size float64) *Spatial {
+		return &Spatial{Transform: []float64{size, 0, 0, 0, -size, 0}}
+	}
+	for _, c := range []struct {
+		name   string
+		layout []Level
+		want   []float64
+		res    float64
+		level  string // "" for an error
+	}{
+		{"zero scale", []Level{
+			{Asset: "0", Spatial: cells(10)},
+			{Asset: "1", DerivedFrom: "0", Scale: []float64{2, 0}},
+		}, []float64{10, 0}, 20, "0"},
+		{"underflow", []Level{
+			{Asset: "0", Spatial: cells(1e-300)},
+			{Asset: "1", DerivedFrom: "0", Scale: []float64{1e-300, 1e-300}},
+		}, []float64{1e-300, 0}, 1, "0"},
+		{"overflow", []Level{
+			{Asset: "0", Spatial: cells(1e300)},
+			{Asset: "1", DerivedFrom: "0", Scale: []float64{1e300, 1e300}},
+		}, []float64{1e300, 0}, 1, "0"},
+		{"not a number", []Level{
+			{Asset: "0", Spatial: cells(math.NaN())},
+			{Asset: "1", DerivedFrom: "0", Scale: []float64{2, 2}},
+			{Asset: "2", Spatial: cells(10)},
+			{Asset: "3", DerivedFrom: "2", Scale: []float64{math.NaN(), math.NaN()}},
+		}, []float64{0, 0, 10, 0}, 20, "2"},
+		{"zero transform", []Level{
+			{Asset: "0", Spatial: cells(0)},
+			{Asset: "1", DerivedFrom: "0", Scale: []float64{2, 2}},
+		}, []float64{0, 0}, 20, ""},
+		{"cycle", []Level{
+			{Asset: "a", DerivedFrom: "b", Scale: []float64{2, 2}},
+			{Asset: "b", DerivedFrom: "a", Scale: []float64{2, 2}},
+			{Asset: "c", Spatial: cells(10)},
+		}, []float64{0, 0, 10}, 5, "c"},
+		{"only a cycle", []Level{
+			{Asset: "a", DerivedFrom: "b", Scale: []float64{2, 2}},
+			{Asset: "b", DerivedFrom: "a", Scale: []float64{2, 2}},
+		}, []float64{0, 0}, 5, ""},
+		{"missing parent", []Level{
+			{Asset: "0", Spatial: cells(10)},
+			{Asset: "1", DerivedFrom: "zz", Scale: []float64{2, 2}},
+		}, []float64{10, 0}, 30, "0"},
+		{"chain in reverse order", []Level{
+			{Asset: "3", DerivedFrom: "2", Scale: []float64{2, 2}},
+			{Asset: "2", DerivedFrom: "1", Scale: []float64{2, 2}},
+			{Asset: "1", DerivedFrom: "0", Scale: []float64{2, 2}},
+			{Asset: "0", Spatial: cells(10)},
+		}, []float64{80, 40, 20, 10}, 45, "2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := &Multiscales{Layout: c.layout}
+			level, err := levelFor(t, m, c.res)
+			if got := m.cellSizes(); !slices.Equal(got, c.want) {
+				t.Errorf("cellSizes = %v, want %v", got, c.want)
+			}
+			switch {
+			case c.level == "" && err == nil:
+				t.Errorf("LevelFor(%g) = %s, want an error", c.res, level.Asset)
+			case c.level != "" && (err != nil || level.Asset != c.level):
+				t.Errorf("LevelFor(%g) = %v, %v; want %s", c.res, level, err, c.level)
+			}
+		})
+	}
+	// ReadMultiscales accepts the layout of the first case.
+	m, err := ReadMultiscales(map[string]any{"multiscales": map[string]any{"layout": []any{
+		map[string]any{"asset": "0", "spatial:transform": []any{10.0, 0.0, 0.0, 0.0, -10.0, 0.0}},
+		map[string]any{"asset": "1", "derived_from": "0", "transform": map[string]any{"scale": []any{2.0, 0.0}}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err := levelFor(t, m, 20); err != nil || l.Asset != "0" {
+		t.Errorf("LevelFor(20) = %v, %v", l, err)
+	}
+}
+
+// levelFor is m.LevelFor(res), failing the test if it does not return.
+func levelFor(t *testing.T, m *Multiscales, res float64) (*Level, error) {
+	t.Helper()
+	type result struct {
+		level *Level
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		l, err := m.LevelFor(res)
+		done <- result{l, err}
+	}()
+	select {
+	case r := <-done:
+		return r.level, r.err
+	case <-time.After(2 * time.Second):
+		t.Fatalf("LevelFor(%g) does not return", res)
+	}
+	return nil, nil
 }
 
 func TestAffine(t *testing.T) {

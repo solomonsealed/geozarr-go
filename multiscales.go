@@ -67,16 +67,21 @@ func (ds *Dataset) OpenLevel(ctx context.Context, l Level) (*Dataset, error) {
 
 // cellSizes returns the cell size along X of each level, in CRS units (0
 // if unknown): from its spatial:transform, or else from the level it
-// derives from and the scale of its multiscales transform.
+// derives from and the scale of its multiscales transform. Only finite,
+// positive sizes are known.
 func (m *Multiscales) cellSizes() []float64 {
+	usable := func(s float64) bool { return s > 0 && !math.IsInf(s, 1) }
 	sizes := make([]float64, len(m.Layout))
 	for i, l := range m.Layout {
 		if l.Spatial != nil && len(l.Spatial.Transform) == 6 {
-			sizes[i] = math.Hypot(l.Spatial.Transform[0], l.Spatial.Transform[3])
+			if s := math.Hypot(l.Spatial.Transform[0], l.Spatial.Transform[3]); usable(s) {
+				sizes[i] = s
+			}
 		}
 	}
 	// Compose scales along derived_from chains, as far as they reach a
-	// level of known size.
+	// level of known size. Each pass learns at least one more size, or is
+	// the last.
 	for changed := true; changed; {
 		changed = false
 		for i, l := range m.Layout {
@@ -84,8 +89,11 @@ func (m *Multiscales) cellSizes() []float64 {
 				continue
 			}
 			j := slices.IndexFunc(m.Layout, func(o Level) bool { return o.Asset == l.DerivedFrom })
-			if j >= 0 && sizes[j] != 0 {
-				sizes[i] = sizes[j] * math.Abs(l.Scale[len(l.Scale)-1])
+			if j < 0 || sizes[j] == 0 {
+				continue
+			}
+			if s := sizes[j] * math.Abs(l.Scale[len(l.Scale)-1]); usable(s) {
+				sizes[i] = s
 				changed = true
 			}
 		}
@@ -96,8 +104,9 @@ func (m *Multiscales) cellSizes() []float64 {
 // LevelFor returns the level to read for cells of size res along X (in
 // CRS units): the coarsest level whose cells are no larger (within a
 // relative 1e-9), or the finest level if all are larger. Levels of
-// unknown cell size (with no spatial:transform, nor a scale from one that
-// has one) are passed over.
+// unknown cell size are passed over: those with no spatial:transform, nor
+// a scale from a level that has one, or whose transform or scale give a
+// cell size that is not finite and positive (a scale of 0, say).
 func (m *Multiscales) LevelFor(res float64) (*Level, error) {
 	sizes := m.cellSizes()
 	best, finest := -1, -1
