@@ -251,6 +251,19 @@ zarr-python 3.4) writes it:
 - the modes `w-`, `w`, `a`, `a-` and `r+`, appending along a dimension and
   writing regions, and consolidated metadata.
 
+Where `to_zarr` can leave a store that no longer reads back as it should,
+`Write` does not:
+
+- it checks and encodes the whole dataset before it changes the store, so
+  a write it refuses leaves the store as it was (`to_zarr` can leave the
+  group replaced or half written);
+- it refuses a write that would leave a dimension with two lengths, such
+  as an append that leaves out a variable with the appended dimension;
+- it keeps consolidated metadata already in the store current, where
+  `to_zarr` leaves what it does not consolidate (the summaries of the
+  groups above the written one, and Zarr v2 `.zmetadata`) describing the
+  group as it was.
+
 `DatasetSpec.WriteCRS` and `WriteTransform` record georeferencing as
 rioxarray's `write_crs` and `write_transform` do: in a CF grid mapping
 variable (`crs_wkt`, `spatial_ref`, the CF parameters and `GeoTransform`),
@@ -272,7 +285,7 @@ attributes as zarr-cm's `insert` does, keeping its key order.
   multiscales convention, each level's `spatial:transform` and
   `spatial:shape`, and the dataset's spatial and proj properties.
 
-`Pyramid.Write` writes the group and its levels.
+`Pyramid.Write` writes the group and its levels, after checking every level.
 
 `icechunksrc.Write` and `icechunksrc.WritePyramid` write to an Icechunk
 session as `icechunk.xarray.to_icechunk` does (Zarr v3, no consolidated
