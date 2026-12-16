@@ -133,6 +133,18 @@ them, and each place is commented in the tests:
   NumPy's `nanmean`, whose last bits depend on the order NumPy's iterator
   adds in (pairwise within the innermost run of a window, axes of length 1
   dropped and contiguous ones merged), which Go follows.
+- **Go checks a whole write before it changes the store.** xarray's
+  `to_zarr` creates or replaces the group, and writes variables one by one,
+  before it reaches some of its checks, so a write it refuses can leave the
+  group replaced or half written. Go refuses the same writes with the store
+  unchanged, and `Pyramid.Write` checks every level before it replaces the
+  group. The tests stop a case at its first refused step, so they compare
+  only whether both refuse.
+- **Go refuses a write that would leave a dimension with two lengths**:
+  an append that leaves out a variable with the appended dimension, or a
+  new variable longer or shorter than its dimension. xarray writes these,
+  and then neither xarray nor Go opens the dataset. The generated writes
+  keep every dimension's length, so none reaches this.
 
 ## Wire format
 
