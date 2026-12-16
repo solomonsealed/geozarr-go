@@ -25,8 +25,10 @@ type WriteOptions struct {
 	Mode string
 	// ZarrFormat is 3 (the default) or 2, for a new group.
 	ZarrFormat int
-	// Consolidated, if false, leaves out consolidated metadata (written
-	// at the store's root, by default, except in mode "r+").
+	// Consolidated, if false, leaves out consolidating the store's root,
+	// which Write does by default, except in mode "r+". Consolidated
+	// metadata already in the store is kept current either way (see
+	// Write).
 	Consolidated *bool
 	// AppendDim is the dimension to append along.
 	AppendDim string
@@ -56,6 +58,14 @@ type WriteOptions struct {
 // with the appended dimension, or a new variable shorter than the
 // dimension. If the store fails partway through, what was written before
 // the failure stays, and the error names the variable being written.
+//
+// Rewriting a Zarr v3 group's attributes drops the consolidated metadata
+// in its zarr.json, as zarr-python does. The other consolidated metadata
+// that describes the written group (that of the groups above it, and a
+// Zarr v2 group's own .zmetadata) xarray leaves as it was, unless it
+// consolidates it. Write brings it up to date instead: its entries for the
+// written group become what consolidating that group gives, and its other
+// entries stay. A store that cannot list its keys keeps it as it was.
 func Write(ctx context.Context, store zarr.WritableStore, path string, ds *DatasetSpec, opts *WriteOptions) error {
 	w, err := prepareWrite(ctx, store, path, ds, opts)
 	if err != nil {
@@ -277,8 +287,16 @@ func (w *writer) apply(ctx context.Context) error {
 			return fmt.Errorf("%w (variable %q)", err, wv.name)
 		}
 	}
+	if w.mode == "r+" {
+		return nil // nothing that consolidated metadata holds changed
+	}
 	consolidate := w.opts.Consolidated == nil || *w.opts.Consolidated
-	if w.mode != "r+" && consolidate {
+	// The summaries below the root first: consolidating the root reads
+	// them in zarr-go before v0.1.0.
+	if err := w.refreshSummaries(ctx, consolidate); err != nil {
+		return err
+	}
+	if consolidate {
 		if _, err := zarr.ConsolidateMetadata(ctx, w.store, ""); err != nil {
 			return err
 		}
@@ -572,6 +590,11 @@ func (w *writer) writeAttrs(ctx context.Context, p string, attrs Attrs) error {
 	d, isObj := doc.(Attrs)
 	if !isObj {
 		return fmt.Errorf("geozarr: %s is not an object", key)
+	}
+	if nt, _ := d.Get("node_type"); nt == "group" {
+		// Rewriting a group's attributes drops its consolidated metadata,
+		// as zarr-python does: what the write changes would make it stale.
+		d.Delete("consolidated_metadata")
 	}
 	d.Set("attributes", attrs)
 	b, err := marshalPython(d, 2)

@@ -145,6 +145,14 @@ them, and each place is commented in the tests:
   new variable longer or shorter than its dimension. xarray writes these,
   and then neither xarray nor Go opens the dataset. The generated writes
   keep every dimension's length, so none reaches this.
+- **Go keeps consolidated metadata current.** When xarray writes a group
+  of a store that already has consolidated metadata, it drops the summary
+  in that Zarr v3 group's own zarr.json, as Go does. The other summaries
+  that describe the group (those of the groups above it, and a Zarr v2
+  group's own `.zmetadata`) it leaves as they were, unless it consolidates
+  them, so readers that trust them miss what was written. Go rewrites
+  their entries for the written group. The generated writes start from
+  empty stores, so none reaches this.
 
 ## Wire format
 
