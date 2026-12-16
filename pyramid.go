@@ -173,7 +173,8 @@ func BuildPyramid(ds *DatasetSpec, opts *PyramidOptions) (*Pyramid, error) {
 // consolidating the store's metadata after the last level unless
 // opts.Consolidated is false). opts.Mode is "w-" (the default, failing if
 // the group exists) or "w" (replacing it); AppendDim and Region do not
-// apply.
+// apply. It checks and encodes every level before it writes the group, so
+// a pyramid it refuses leaves the store as it was.
 func (p *Pyramid) Write(ctx context.Context, store zarr.WritableStore, path string, opts *WriteOptions) error {
 	var o WriteOptions
 	if opts != nil {
@@ -187,19 +188,31 @@ func (p *Pyramid) Write(ctx context.Context, store zarr.WritableStore, path stri
 	case o.Mode != "w-" && o.Mode != "w":
 		return fmt.Errorf("geozarr: a pyramid is written in mode \"w-\" or \"w\", not %q", o.Mode)
 	}
+	// Check and encode the group and every level before writing any of
+	// them, so a pyramid Write refuses leaves the store as it was.
 	no := false
 	group := o
 	group.Consolidated = &no
-	if err := Write(ctx, store, path, &DatasetSpec{Attrs: p.Attrs}, &group); err != nil {
+	gw, err := prepareWrite(ctx, store, path, &DatasetSpec{Attrs: p.Attrs}, &group)
+	if err != nil {
 		return err
 	}
+	levels := make([]*writer, len(p.Levels))
 	for i, lvl := range p.Levels {
 		lo := o
 		lo.Mode = "w-"
 		if i < len(p.Levels)-1 {
 			lo.Consolidated = &no
 		}
-		if err := Write(ctx, store, joinKey(path, strconv.Itoa(i)), lvl, &lo); err != nil {
+		if levels[i], err = prepareWrite(ctx, store, joinKey(path, strconv.Itoa(i)), lvl, &lo); err != nil {
+			return fmt.Errorf("%w (pyramid level %d)", err, i)
+		}
+	}
+	if err := gw.apply(ctx); err != nil {
+		return err
+	}
+	for i, lw := range levels {
+		if err := lw.apply(ctx); err != nil {
 			return fmt.Errorf("%w (pyramid level %d)", err, i)
 		}
 	}
