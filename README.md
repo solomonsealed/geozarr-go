@@ -277,7 +277,10 @@ attributes as zarr-cm's `insert` does, keeping its key order.
 `icechunksrc.Write` and `icechunksrc.WritePyramid` write to an Icechunk
 session as `icechunk.xarray.to_icechunk` does (Zarr v3, no consolidated
 metadata). Commit the session with icechunk-go: icechunk-python reads the
-commits.
+commits. They write through icechunk-go's `icezarr` store, as xarray writes
+through icechunk-python's `session.store`, so mode `"w"` clears a path as
+upstream's store does. `icezarr.NewStore` also gives other zarr-go code a
+session as its store.
 
 ## Limitations
 
