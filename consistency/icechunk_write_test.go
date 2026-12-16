@@ -11,6 +11,7 @@ import (
 	geozarr "github.com/solomonsealed/geozarr-go"
 	"github.com/solomonsealed/geozarr-go/icechunksrc"
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 )
 
@@ -114,7 +115,7 @@ func TestWriteIcechunk(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if compareStores(t, label, icechunksrc.Store(r), py.pyStore) {
+		if compareStores(t, label, icezarr.NewStore(r), py.pyStore) {
 			compared++
 		}
 		if len(py.Messages) == 0 || py.Messages[0] != message {
