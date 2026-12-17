@@ -115,6 +115,8 @@ var datasetCases = []struct{ store, group string }{
 	{"conflicting_dimensions", ""},
 	{"numeric_fill_attribute", ""},
 	{"selection", ""},
+	{"coordinates_2d_v3", ""},
+	{"coordinates_2d_v2", ""},
 }
 
 // openAndRead opens a dataset and reads every variable, as describing it

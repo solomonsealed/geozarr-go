@@ -271,15 +271,6 @@ func (ds *DatasetSpec) dataVars() []*VariableSpec {
 	return out
 }
 
-// coordVar returns the 1-D dimension coordinate named name, if any.
-func (ds *DatasetSpec) coordVar(name string) *VariableSpec {
-	v := ds.Variable(name)
-	if v == nil || !slices.Equal(v.Dims, []string{name}) {
-		return nil
-	}
-	return v
-}
-
 // spatialDims finds the Y and X dimensions as rioxarray's
 // read_spatial_dimensions_auto does, of a data variable (or, with v nil,
 // of the dataset).

@@ -427,6 +427,36 @@ def store_numeric_fill_attribute(path, rng):
     a.attrs.update({"_FillValue": -9999.0})
 
 
+def coordinates_2d(rng):
+    """Coordinates named after one of their dimensions, of two: x and y of
+    a curvilinear grid (y transposed), and a time for each row."""
+    import pandas as pd
+    import xarray as xr
+
+    xx, yy = np.meshgrid(np.linspace(-10.0, 5.0, 4), np.linspace(40.0, 50.0, 3))
+    time = pd.date_range("2020-01-01", periods=6, freq="6h").values.reshape(2, 3)
+    ds = xr.Dataset(
+        {"b": (("time", "y", "x"), rng.normal(285, 10, (2, 3, 4)).astype("f4"), {"units": "K"})},
+        coords={
+            "x": (("y", "x"), xx + 0.25 * yy, {"standard_name": "longitude"}),
+            "y": (("x", "y"), (yy - 0.25 * xx).T, {"standard_name": "latitude"}),
+            "time": (("time", "y"), time),
+        },
+    )
+    ds["time"].encoding = {"units": "hours since 2020-01-01"}
+    return ds
+
+
+@store
+def store_coordinates_2d_v3(path, rng):
+    coordinates_2d(rng).to_zarr(path, zarr_format=3, consolidated=False)
+
+
+@store
+def store_coordinates_2d_v2(path, rng):
+    coordinates_2d(rng).to_zarr(path, zarr_format=2, consolidated=True)
+
+
 def selection_coords(rng):
     import pandas as pd
     import xarray as xr

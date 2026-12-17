@@ -21,6 +21,10 @@ var (
 	// ErrNoCoordinates: the X or Y dimension has no coordinate variable
 	// (DimensionMissingCoordinateError).
 	ErrNoCoordinates = errors.New("geozarr: missing coordinates")
+	// ErrCoordinateDimensions: the X or Y coordinate has more than one
+	// dimension, as on a curvilinear grid, so it does not give a transform
+	// (CoordinateDimensionError).
+	ErrCoordinateDimensions = errors.New("geozarr: the coordinate must be 1-dimensional to determine the bounds, resolution or transform")
 	// ErrOneDimensional: the grid, or a clipped window, is one cell wide or
 	// high (OneDimensionalRaster).
 	ErrOneDimensional = errors.New("geozarr: one dimensional raster")
@@ -150,12 +154,29 @@ func (ds *Dataset) grid(ctx context.Context, v *Variable, parents []map[string]a
 	cx, cy := coordsOf(g.XDim), coordsOf(g.YDim)
 	if g.XDim != "" && cx != nil && cy != nil {
 		g.coords = true
-		g.x0, g.x1, g.coordErr = ends(ctx, cx)
+		g.coordErr = oneDimensional(cx.Name, len(cx.Dims), cy.Name, len(cy.Dims))
+		if g.coordErr == nil {
+			g.x0, g.x1, g.coordErr = ends(ctx, cx)
+		}
 		if g.coordErr == nil {
 			g.y0, g.y1, g.coordErr = ends(ctx, cy)
 		}
 	}
 	return g, nil
+}
+
+// oneDimensional checks that the X and Y coordinates, of ndx and ndy
+// dimensions, are 1-D, as rioxarray does before it reads either.
+func oneDimensional(x string, ndx int, y string, ndy int) error {
+	for _, c := range []struct {
+		name string
+		n    int
+	}{{x, ndx}, {y, ndy}} {
+		if c.n != 1 {
+			return fmt.Errorf("%w: %s has %d", ErrCoordinateDimensions, c.name, c.n)
+		}
+	}
+	return nil
 }
 
 // ends reads the first and last values of a 1-D coordinate.

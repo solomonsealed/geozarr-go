@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -237,13 +238,10 @@ func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
 		}
 	}
 	for name, v := range ds.Variables {
-		for _, d := range v.Dims {
-			if d == name {
-				if len(v.Dims) != 1 {
-					return nil, fmt.Errorf("geozarr: variable %q has the same name as one of its dimensions %q, but it is not 1 dimensional and thus it is not a valid index", name, v.Dims)
-				}
-				coords[name] = true
-			}
+		// A variable named after one of its dimensions is a coordinate,
+		// and an index only if it is 1-D (see Dataset.Index).
+		if slices.Contains(v.Dims, name) {
+			coords[name] = true
 		}
 		if coords[name] {
 			v.Coord = true
