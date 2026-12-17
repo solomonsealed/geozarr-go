@@ -37,42 +37,123 @@ import geozarr "github.com/solomonsealed/geozarr-go"
 
 ## Quick start
 
+Each snippet below comes from an example in [example_test.go](example_test.go)
+or [icechunksrc/example_test.go](icechunksrc/example_test.go), with a local
+store where the example uses one in memory. `go test` runs the examples,
+except the one that reads a public repository, which it only compiles.
+
+A dataset, decoded and selected as xarray does
+([`ExampleDataset_Sel`](example_test.go)):
+
 ```go
 ctx := context.Background()
-store := zarr.NewLocalStore("sentinel2.zarr") // any zarr-go store: httpstore.NewS3(...), ...
+store := zarr.NewLocalStore("era5.zarr") // any zarr-go store: httpstore.NewS3(...), ...
 ds, err := geozarr.Open(ctx, geozarr.StoreSource(store), "")
+if err != nil {
+	panic(err)
+}
 
 // Variables, decoded as xarray decodes them.
 t2m := ds.Variable("t2m")
 fmt.Println(t2m.Dims, t2m.Shape, t2m.DataType(), t2m.Attributes["units"])
 
-// Label-based selection, as Dataset.sel: June 2024 at latitude 45.25...
+// Label-based selection, as Dataset.sel: June 2024...
 sel, err := ds.Sel(ctx, map[string]any{
-	"time":     geozarr.LabelSlice{Start: "2024-06-01", Stop: "2024-06-30"},
-	"latitude": 45.25,
+	"time": geozarr.LabelSlice{Start: "2024-06-01", Stop: "2024-06-30"},
 }, nil)
-// ...or at the nearest latitude.
+if err != nil {
+	panic(err)
+}
+// ...at the latitude nearest to 45.2.
 near, err := ds.Sel(ctx, map[string]any{"latitude": 45.2}, &geozarr.SelOptions{Method: "nearest"})
+if err != nil {
+	panic(err)
+}
+sel["latitude"] = near["latitude"]
 data, err := t2m.Read(ctx, t2m.Selectors(sel)...) // data.Values is a *zarr.NDArray
+if err != nil {
+	panic(err)
+}
+fmt.Println(sel["time"], sel["latitude"], data.Shape)
+```
+
+Its georeferencing, as rioxarray finds it
+([`ExampleDataset_Grid`](example_test.go)):
+
+```go
+ctx := context.Background()
+store := zarr.NewLocalStore("sentinel2.zarr")
+ds, err := geozarr.Open(ctx, geozarr.StoreSource(store), "")
+if err != nil {
+	panic(err)
+}
 
 // Georeferencing, as rioxarray finds it.
 grid, err := ds.Grid(ctx, "b02")
-crs, err := grid.CRS()                     // e.g. EPSG:32633
-transform, err := grid.Transform(true)     // geozarr.Affine{10, 0, 500000, 0, -10, 5000000}
+if err != nil {
+	panic(err)
+}
+crs, err := grid.CRS()
+if err != nil {
+	panic(err)
+}
+transform, err := grid.Transform(true)
+if err != nil {
+	panic(err)
+}
 minx, miny, maxx, maxy, err := grid.Bounds(false)
+if err != nil {
+	panic(err)
+}
+fmt.Println(crs.Code, transform, minx, miny, maxx, maxy)
 
 // The cells of a longitude/latitude box, as rioxarray's clip_box selects them.
-wgs84, _ := geozarr.CRSFromCode("EPSG:4326")
-w, err := grid.ClipBox(12.4, 41.8, 12.6, 42.0, &geozarr.ClipOptions{CRS: wgs84})
+wgs84, err := geozarr.CRSFromCode("EPSG:4326")
+if err != nil {
+	panic(err)
+}
+w, err := grid.ClipBox(15.02, 45.11, 15.06, 45.14, &geozarr.ClipOptions{CRS: wgs84})
+if err != nil {
+	panic(err)
+}
 block, err := ds.Variable("b02").Read(ctx, grid.Selectors(w)...)
-
-// Multiscales: the coarsest level with cells of 60 m or less.
-ms, err := ds.Multiscales()
-level, err := ms.LevelFor(60)
-r60m, err := ds.OpenLevel(ctx, *level)
+if err != nil {
+	panic(err)
+}
+fmt.Printf("%+v %v\n", w, block.Shape)
 ```
 
-Icechunk repositories:
+A level of a multiscales pyramid
+([`ExampleDataset_Multiscales`](example_test.go)):
+
+```go
+ctx := context.Background()
+store := zarr.NewLocalStore("b02-pyramid.zarr")
+ds, err := geozarr.Open(ctx, geozarr.StoreSource(store), "")
+if err != nil {
+	panic(err)
+}
+
+// Multiscales: the coarsest level with cells of 30 m or less.
+ms, err := ds.Multiscales()
+if err != nil {
+	panic(err)
+}
+if ms == nil {
+	panic("no multiscales layout")
+}
+level, err := ms.LevelFor(30)
+if err != nil {
+	panic(err)
+}
+r20m, err := ds.OpenLevel(ctx, *level)
+if err != nil {
+	panic(err)
+}
+fmt.Println(level.Asset, r20m.Dims)
+```
+
+An Icechunk repository ([`ExampleOpen`](icechunksrc/example_test.go)):
 
 ```go
 import (
@@ -82,18 +163,30 @@ import (
 	"github.com/solomonsealed/geozarr-go/icechunksrc"
 )
 
+ctx := context.Background()
 st := httpstore.NewS3(storage.S3Config{
 	Bucket: "dynamical-noaa-gfs", Prefix: "noaa-gfs-forecast/v0.2.7.icechunk/",
 	Region: "us-west-2", Anonymous: true,
 }, &httpstore.Options{NotFoundStatus: []int{403}})
 repo, err := icechunk.Open(ctx, st, nil)
+if err != nil {
+	panic(err)
+}
 session, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+if err != nil {
+	panic(err)
+}
 ds, err := icechunksrc.Open(ctx, session, "")
+if err != nil {
+	panic(err)
+}
+fmt.Println(ds.Variable("temperature_2m").Dims)
 ```
 
-Writing:
+Writing a dataset and a pyramid of it ([`ExampleWrite`](example_test.go)):
 
 ```go
+ctx := context.Background()
 x, _ := zarr.FromSlice([]uint64{4}, []float64{500005, 500015, 500025, 500035})
 y, _ := zarr.FromSlice([]uint64{2}, []float64{4999995, 4999985})
 b02, _ := zarr.FromSlice([]uint64{2, 4}, []float64{0.1, 0.12, 0.09, 0.11, 0.1, 0.13, 0.12, 0.08})
@@ -106,19 +199,51 @@ ds := &geozarr.DatasetSpec{
 			Encoding: map[string]any{"dtype": "uint16", "scale_factor": 0.0001, "_FillValue": 0}},
 	},
 }
-utm, _ := geozarr.CRSFromCode("EPSG:32633")
-err = ds.WriteCRS(utm, nil) // a spatial_ref grid mapping, as rioxarray's write_crs
-err = geozarr.Write(ctx, zarr.NewLocalStore("b02.zarr"), "", ds, nil) // as ds.to_zarr("b02.zarr")
+utm, err := geozarr.CRSFromCode("EPSG:32633")
+if err != nil {
+	panic(err)
+}
+// A spatial_ref grid mapping, as rioxarray's write_crs.
+if err := ds.WriteCRS(utm, nil); err != nil {
+	panic(err)
+}
+store := zarr.NewLocalStore("b02.zarr")
+// As ds.to_zarr("b02.zarr").
+if err := geozarr.Write(ctx, store, "", ds, nil); err != nil {
+	panic(err)
+}
 
-// A multiscales pyramid: levels "0", "1" and "2", each averaging 2×2 cells
-// of the one before.
-p, err := geozarr.BuildPyramid(ds, &geozarr.PyramidOptions{Levels: 3, Resampling: "average"})
-err = p.Write(ctx, zarr.NewLocalStore("b02-pyramid.zarr"), "", nil)
+// A multiscales pyramid: levels "0" and "1", the second averaging 2×2
+// cells of the first.
+p, err := geozarr.BuildPyramid(ds, &geozarr.PyramidOptions{Levels: 2, Resampling: "average"})
+if err != nil {
+	panic(err)
+}
+pyramid := zarr.NewLocalStore("b02-pyramid.zarr")
+if err := p.Write(ctx, pyramid, "", nil); err != nil {
+	panic(err)
+}
+```
 
-// To Icechunk, as icechunk.xarray.to_icechunk writes, then committed.
+The same dataset to a new Icechunk repository, as
+`icechunk.xarray.to_icechunk` writes it, then committed
+([`ExampleWrite`](icechunksrc/example_test.go)):
+
+```go
+repo, err := icechunk.Create(ctx, storage.NewLocal("b02.icechunk"), nil)
+if err != nil {
+	panic(err)
+}
 w, err := repo.WritableSession(ctx, "main")
-err = icechunksrc.Write(ctx, w, "", ds, nil)
-snapshot, err := w.Commit(ctx, "Sentinel-2 B02", nil)
+if err != nil {
+	panic(err)
+}
+if err := icechunksrc.Write(ctx, w, "", ds, nil); err != nil {
+	panic(err)
+}
+if _, err := w.Commit(ctx, "Sentinel-2 B02", nil); err != nil {
+	panic(err)
+}
 ```
 
 ## Features
