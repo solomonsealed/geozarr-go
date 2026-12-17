@@ -57,5 +57,42 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m venv .venv && .venv/bin/pip install -r consistency/requirements.txt
-      - run: GEOZARR_PYTHON=.venv/bin/python go test ./consistency/ -v 2>&1 | tail -40
+      - name: Compare against the live Python stack
+        id: compare
         shell: bash
+        env:
+          GEOZARR_PYTHON: .venv/bin/python
+        run: |
+          set -o pipefail
+          {
+            printf 'Input revision %s\n' "$GITHUB_SHA"
+            uname -sm
+            go version
+            "$GEOZARR_PYTHON" --version
+            printf '%s\n' '{"op":"versions"}' | "$GEOZARR_PYTHON" -I consistency/oracle.py
+            printf '%s\n' 'Random cases use the recorded per-test seeds.'
+            go test ./consistency/ -count=1 -v
+          } 2>&1 | tee consistency.log
+      - name: Summarize the live comparison
+        if: always()
+        shell: bash
+        env:
+          COMPARISON_OUTCOME: ${{ steps.compare.outcome }}
+        run: |
+          {
+            printf '%s\n\n' '## Live GeoZarr comparison'
+            if [[ ! -s consistency.log ]] || ! grep -Eq '^(ok|FAIL)[[:space:]]+github.com/solomonsealed/geozarr-go/consistency' consistency.log; then
+              printf '%s\n' 'Incomplete comparison. See the run log for details.'
+            else
+              printf 'Result: %s\n\n' "$COMPARISON_OUTCOME"
+              printf '%s\n' '```'
+              grep -E '^consistency \(live\):|^--- FAIL|^FAIL' consistency.log || true
+              printf '%s\n' '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-geozarr-comparison
+          path: consistency.log
+          if-no-files-found: ignore
