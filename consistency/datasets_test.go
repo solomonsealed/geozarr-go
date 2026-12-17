@@ -209,7 +209,6 @@ func compareDataset(t *testing.T, ds *geozarr.Dataset, data map[string]*geozarr.
 // selGen generates label selections from an index's labels.
 type selGen struct {
 	gen
-	ix     *geozarr.Index
 	labels []any // the index's labels
 	kind   string
 }

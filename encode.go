@@ -222,7 +222,7 @@ func (v *encVar) strEncoding(key string) (string, error) {
 
 // encodeDatetime is CFDatetimeCoder.encode.
 func (v *encVar) encodeDatetime() error {
-	if (v.dates == nil || len(v.dates) == 0) && (v.col == nil || v.col.dt.kind != 'M') {
+	if len(v.dates) == 0 && (v.col == nil || v.col.dt.kind != 'M') {
 		return nil // an empty object array holds no cftime dates
 	}
 	units, err := v.strEncoding("units")

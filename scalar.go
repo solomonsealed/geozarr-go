@@ -63,24 +63,6 @@ type npScalar struct {
 	v  scalar
 }
 
-// fillScalar returns an array's Zarr fill value as a NumPy scalar of its
-// dtype, or nil when there is none (or it is not numeric or a string).
-func fillScalar(a *zarr.Array) (*npScalar, error) {
-	if a.Metadata().FillValue == nil || string(a.Metadata().FillValue) == "null" {
-		return nil, nil
-	}
-	nd := a.FillValue()
-	if nd == nil {
-		return nil, nil
-	}
-	dt := dtypeOf(a.DataType())
-	s, ok, err := elementScalar(nd, 0, dt)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return &npScalar{dt: dt, v: s}, nil
-}
-
 // elementScalar returns element i of nd as a NumPy scalar of dtype dt.
 func elementScalar(nd *zarr.NDArray, i int, dt dtype) (scalar, bool, error) {
 	vals, err := nd.Values()
