@@ -13,16 +13,16 @@ import (
 // same variable does with a cell more along each dimension, which is
 // trimmed: averages are the same to the bit, NaN included.
 func TestCoarsenUntrimmed(t *testing.T) {
-	// Values whose float32 sums depend on the order of the additions, and
-	// a window of NaN.
+	// Values whose float16 and float32 sums depend on the order of the
+	// additions, and NaN.
 	value := func(k int) float64 {
 		switch k % 7 {
 		case 0:
 			return math.NaN()
 		case 3:
-			return 1e8
+			return 3e4
 		case 5:
-			return -1e8
+			return -3e4
 		}
 		return float64(k%11) + 0.1
 	}
@@ -59,13 +59,21 @@ func TestCoarsenUntrimmed(t *testing.T) {
 			odd[k] = 1e30
 		}
 		for k := range even {
-			// k's position in the padded array
-			pos, rest := 0, k
+			// k's position in the padded array. The first window along
+			// the windowed dimensions is all NaN.
+			pos, rest, first := 0, k, true
 			for i := len(c.shape) - 1; i >= 0; i-- {
-				pos += rest % int(c.shape[i]) * strides[i]
+				at := rest % int(c.shape[i])
+				pos += at * strides[i]
 				rest /= int(c.shape[i])
+				if w := c.windows[c.dims[i]]; w > 0 && at >= w {
+					first = false
+				}
 			}
 			even[k] = value(k)
+			if first {
+				even[k] = math.NaN()
+			}
 			odd[pos] = even[k]
 		}
 		for _, dt := range []string{"float64", "float32", "float16", "int32", "uint8"} {
