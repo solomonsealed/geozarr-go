@@ -803,7 +803,7 @@ def pyramid_of(ds, req):
         c = levels[-1].coarsen({ydim: f, xdim: f}, boundary="trim")
         lvl = c.mean() if method == "average" else c.reduce(centre)
         if transforms is not None:
-            t = transforms[-1] * Affine.scale(f)
+            t = transforms[-1] @ Affine.scale(f)
             transforms.append(t)
             gm = lvl.rio.grid_mapping
             if gm in lvl.coords and "GeoTransform" in lvl[gm].attrs:
@@ -1012,7 +1012,7 @@ def effective_attrs(attrs, parents):
     t = attrs.get("spatial:transform")
     if attrs.get("spatial:registration") == "node" and declared_as(attrs, SPATIAL_UUID, "spatial:") and isinstance(t, list) and len(t) == 6:
         try:
-            a = Affine(*t) * Affine.translation(-0.5, -0.5)
+            a = Affine(*t) @ Affine.translation(-0.5, -0.5)
             attrs = {**attrs, "spatial:transform": [a.a, a.b, a.c, a.d, a.e, a.f]}
         except (TypeError, ValueError):
             pass

@@ -50,6 +50,7 @@ jobs:
       # wasip1 builds, and the race tests with the replay of the recorded
       # Python answers (consistency/).
       - run: ./scripts/check
+      - run: GOWORK=off go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
   consistency:
     # Live comparison with the Python stack (see consistency/README.md), on
