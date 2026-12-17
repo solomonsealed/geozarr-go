@@ -40,6 +40,11 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 		for _, c := range comps {
 			if cm, ok := c.(map[string]any); ok {
 				if crs, err := CRSFromPROJJSON(cm); err == nil {
+					for _, v := range comps {
+						if vm, ok := v.(map[string]any); ok && crs.VerticalDatum == "" {
+							crs.VerticalDatum = projjsonVerticalDatum(vm)
+						}
+					}
 					return crs, nil
 				}
 			}
@@ -128,6 +133,7 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 
 func projjsonNamed(c *CRS, m map[string]any) *CRS {
 	c.Name, _ = m["name"].(string)
+	c.Datum = projjsonDatum(m)
 	if id, ok := m["id"].(map[string]any); ok {
 		auth, _ := id["authority"].(string)
 		switch code := id["code"].(type) {
@@ -140,6 +146,35 @@ func projjsonNamed(c *CRS, m map[string]any) *CRS {
 		}
 	}
 	return c
+}
+
+// projjsonDatum returns the name of a CRS's datum or datum ensemble (its
+// base CRS's, for a derived CRS).
+func projjsonDatum(m map[string]any) string {
+	for _, k := range []string{"datum", "datum_ensemble"} {
+		if d, ok := m[k].(map[string]any); ok {
+			name, _ := d["name"].(string)
+			return name
+		}
+	}
+	if base, ok := m["base_crs"].(map[string]any); ok {
+		return projjsonDatum(base)
+	}
+	return ""
+}
+
+// projjsonVerticalDatum returns the datum name of a vertical CRS, "" for
+// other CRSs.
+func projjsonVerticalDatum(m map[string]any) string {
+	switch m["type"] {
+	case "BoundCRS":
+		if src, ok := m["source_crs"].(map[string]any); ok {
+			return projjsonVerticalDatum(src)
+		}
+	case "VerticalCRS":
+		return projjsonDatum(m)
+	}
+	return ""
 }
 
 // projjsonEllipsoid reads the ellipsoid of a geographic or geodetic CRS.

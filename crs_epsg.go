@@ -42,17 +42,18 @@ func KnownCodes() []string {
 var utmFamilies = []struct {
 	base, first, last int
 	south             bool
-	ellps, datumName  string
+	ellps, crsName    string
+	datum             string
 }{
-	{32600, 1, 60, false, "+datum=WGS84", "WGS 84"},
-	{32700, 1, 60, true, "+datum=WGS84", "WGS 84"},
-	{32200, 1, 60, false, "+ellps=WGS72", "WGS 72"},
-	{32300, 1, 60, true, "+ellps=WGS72", "WGS 72"},
-	{26900, 1, 23, false, "+datum=NAD83", "NAD83"},
-	{26700, 3, 22, false, "+datum=NAD27", "NAD27"},
-	{25800, 28, 38, false, "+ellps=GRS80", "ETRS89"},
-	{28300, 48, 58, true, "+ellps=GRS80", "GDA94 / MGA"},
-	{7800, 46, 59, true, "+ellps=GRS80", "GDA2020 / MGA"},
+	{32600, 1, 60, false, "+datum=WGS84", "WGS 84", "World Geodetic System 1984 ensemble"},
+	{32700, 1, 60, true, "+datum=WGS84", "WGS 84", "World Geodetic System 1984 ensemble"},
+	{32200, 1, 60, false, "+ellps=WGS72", "WGS 72", "World Geodetic System 1972"},
+	{32300, 1, 60, true, "+ellps=WGS72", "WGS 72", "World Geodetic System 1972"},
+	{26900, 1, 23, false, "+datum=NAD83", "NAD83", "North American Datum 1983"},
+	{26700, 3, 22, false, "+datum=NAD27", "NAD27", "North American Datum 1927"},
+	{25800, 28, 38, false, "+ellps=GRS80", "ETRS89", "European Terrestrial Reference System 1989 ensemble"},
+	{28300, 48, 58, true, "+ellps=GRS80", "GDA94 / MGA", "Geocentric Datum of Australia 1994"},
+	{7800, 46, 59, true, "+ellps=GRS80", "GDA2020 / MGA", "Geocentric Datum of Australia 2020"},
 }
 
 // CRSFromCode returns the CRS of an authority code: "EPSG:<n>" (the UTM
@@ -70,16 +71,16 @@ func CRSFromCode(code string) (*CRS, error) {
 		return c, nil
 	}
 	auth, num, _ := strings.Cut(key, ":")
-	var def, name string
+	var def, name, datum string
 	switch auth {
 	case "OGC":
 		switch num {
 		case "CRS84":
-			def, name = "+proj=longlat +datum=WGS84", "WGS 84 (CRS84)"
+			def, name, datum = "+proj=longlat +datum=WGS84", "WGS 84 (CRS84)", "World Geodetic System 1984 ensemble"
 		case "CRS83":
-			def, name = "+proj=longlat +datum=NAD83", "NAD83 (CRS83)"
+			def, name, datum = "+proj=longlat +datum=NAD83", "NAD83 (CRS83)", "North American Datum 1983"
 		case "CRS27":
-			def, name = "+proj=longlat +datum=NAD27", "NAD27 (CRS27)"
+			def, name, datum = "+proj=longlat +datum=NAD27", "NAD27 (CRS27)", "North American Datum 1927"
 		}
 	case "EPSG":
 		n, err := strconv.Atoi(num)
@@ -94,13 +95,14 @@ func CRSFromCode(code string) (*CRS, error) {
 					def += " +south"
 					hemi = "S"
 				}
-				name = fmt.Sprintf("%s / UTM zone %d%s", f.datumName, z, hemi)
+				name = fmt.Sprintf("%s / UTM zone %d%s", f.crsName, z, hemi)
+				datum = f.datum
 				break
 			}
 		}
 		if def == "" {
 			if e, ok := epsgTable[n]; ok {
-				def, name = e[0], e[1]
+				def, name, datum = e[0], e[1], e[2]
 			}
 		}
 	}
@@ -111,6 +113,6 @@ func CRSFromCode(code string) (*CRS, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.Code, c.Name, c.fromCode = key, name, key
+	c.Code, c.Name, c.Datum, c.fromCode = key, name, datum, key
 	return c, nil
 }

@@ -318,6 +318,12 @@ Built-in codes:
 
 `RegisterCRS` adds others.
 
+`CRS.Datum` is the name PROJ gives the CRS's datum: "NAD83 (National
+Spatial Reference System 2011)" whether the definition is a code, WKT2,
+PROJJSON, or WKT1 spelling it "NAD83_National_Spatial_Reference_System_2011"
+(GDAL) or "D_NAD_1983_2011" (ESRI). `CRS.VerticalDatum` is a compound CRS's
+vertical datum ("North American Vertical Datum 1988").
+
 Projections, ported from PROJ 9.8:
 
 - transverse Mercator (Poder/Engsager) and UTM;
@@ -456,7 +462,7 @@ session as its store.
   reach some hundred metres for older datums.
 - **Projections beyond the list above are refused** with `ErrUnsupported`,
   as are geocentric and vertical CRSs (a compound CRS's horizontal part is
-  read).
+  read, and the name of its vertical datum).
 
 ## License
 
