@@ -315,9 +315,11 @@ session as its store.
   would hand it to you, and writing what `to_zarr` would write.
 - **Values are written from memory.** There is no lazy (Dask-style)
   writing: write large datasets a region or an append at a time.
-- **zstd and gzip compress differently** from zarr-python's (Go's
-  compressors are not libzstd and zlib): the chunks decode to the same
-  values. Other codecs write the same bytes.
+- **zstd, gzip, zlib and lzma compress differently** from zarr-python's
+  (Go's compressors are not libzstd, zlib and liblzma), as does blosc with
+  its zstd and zlib compressors: the chunks decode to the same values. The
+  other codecs, blosc with lz4 (Zarr v2's default), LZ4 and bz2 among
+  them, write the same bytes.
 - **CRSs are written from built-in codes and CF grid mappings.** Others
   (from WKT or PROJJSON, say) are refused with `ErrUnsupported`.
 - **A pyramid is one recipe.** GeoZarr does not say how levels are

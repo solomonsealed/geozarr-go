@@ -20,8 +20,8 @@ and requires that:
   scaled floats), dates, dimensions, attributes and encodings, index
   positions, and clip windows;
 - **written stores are identical**: every metadata document byte for byte,
-  the same chunk keys, the same chunk bytes (except zstd and gzip, below),
-  and the same stored values;
+  the same chunk keys, the same chunk bytes (except where Go compresses
+  differently, below), and the same stored values;
 - **coordinates agree to 1e-6 m** (1e-9° for geographic coordinates) after
   transformation, forward and inverse. GDAL and PROJ are built with
   fused multiply-adds and Go projects with its own code, so they differ in
@@ -121,10 +121,14 @@ them, and each place is commented in the tests:
 - **A CRS that PROJ reads but cannot project with** (exact UTM parameters on a
   sphere, say) also reads in Go, and its transformations fail
   (`CRS.Err`).
-- **zstd and gzip compress differently**: Go's compressors are not libzstd
-  and zlib. Chunks with those codecs are compared by their decoded values;
-  every other codec (including blosc, Zarr v2's default) writes the same
-  bytes.
+- **zstd, gzip, zlib and lzma compress differently**: Go's compressors are
+  not libzstd, zlib and liblzma, so these codecs, and blosc with its zstd
+  or zlib compressor, write other bytes that decode to the same values.
+  Chunks of arrays whose metadata names any of them, or bz2, are compared
+  by their decoded values. Every other codec (including blosc with lz4,
+  Zarr v2's default) writes the same bytes. zarr-go's bz2 is a port of
+  libbzip2 and writes the same bytes too, but the generated writes use
+  neither bz2 nor lzma.
 - **The pyramid recipe is geozarr-go's.** No Python library builds GeoZarr
   pyramids from datasets in a standard way (zarr-cm and geozarr-toolkit
   write only the metadata), so the oracle builds them with the same recipe

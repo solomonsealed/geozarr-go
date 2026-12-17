@@ -165,7 +165,7 @@ func storeDiff(got, want pyStore) string {
 		g, w := reflect.ValueOf(part.got), reflect.ValueOf(part.want)
 		for _, k := range gk {
 			if part.name == "chunks" && !deterministicCodecs(arrayDoc(want.Docs, k)) {
-				continue // zstd and gzip compress differently in Go
+				continue // zstd, gzip, zlib and lzma compress differently in Go
 			}
 			kv := reflect.ValueOf(k)
 			if a, b := g.MapIndex(kv).Interface(), w.MapIndex(kv).Interface(); !reflect.DeepEqual(a, b) {
