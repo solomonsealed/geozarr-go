@@ -21,6 +21,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The token only reads: no step writes to GitHub, and a pull request's
+# checks need no credentials.
+#
+# Each action is pinned to a release's commit, with the release in a
+# comment, and Dependabot proposes new pins weekly. To review one, check
+# that the release's tag upstream resolves to the new commit, then read the
+# release notes and the compare view between the old and new commits:
+#   gh api repos/actions/setup-go/commits/v7.1.0 --jq .sha
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -31,8 +42,8 @@ jobs:
         os: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: go vet ./...
@@ -49,11 +60,11 @@ jobs:
     # request asks for one macOS runner per commit.
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - run: python -m venv .venv && .venv/bin/pip install -r consistency/requirements.txt
@@ -90,7 +101,7 @@ jobs:
               printf '%s\n' '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: live-geozarr-comparison
