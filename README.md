@@ -342,6 +342,13 @@ coordinates. `TransformCoords` and `TransformBounds` transform between
 CRSs; `TransformBounds` works as GDAL's `OCTTransformBounds`, with densified
 edges, the antimeridian and poles.
 
+`NewTransformer` also shifts datums, as PROJ's `proj_create_crs_to_crs`
+does, between NAD83(2011), ITRF2008, ITRF2014, ITRF2020 and WGS 84's G1762,
+G2139 and G2296 realizations: through the EPSG dataset's time-dependent
+(15-parameter) Helmert transformations, at the coordinates' epoch, and the
+same steps PROJ chooses. `Helmert`, `CRS.Geocentric` and `CRS.Geodetic`
+are its parts.
+
 ### Georeferencing
 
 `Dataset.Grid` finds a variable's georeferencing as rioxarray (0.24) does:
@@ -456,10 +463,11 @@ session as its store.
 - **A pyramid is one recipe.** GeoZarr does not say how levels are
   computed: `BuildPyramid` coarsens by an integer factor, dropping the cells
   left over at the edges, with nearest or average resampling.
-- **Datum shifts are not applied.** Transformations between CRSs go through
-  their geographic coordinates, as PROJ's ballpark transformations do. The
-  error is a few metres at most between WGS 84, NAD83 and ETRS89, but can
-  reach some hundred metres for older datums.
+- **Datum shifts are applied only by `Transformer`, between the datums
+  above.** Other transformations between CRSs go through their geographic
+  coordinates, as PROJ's ballpark transformations do. The error is a few
+  metres at most between WGS 84, NAD83 and ETRS89, but can reach some
+  hundred metres for older datums.
 - **Projections beyond the list above are refused** with `ErrUnsupported`,
   as are geocentric and vertical CRSs (a compound CRS's horizontal part is
   read, and the name of its vertical datum).

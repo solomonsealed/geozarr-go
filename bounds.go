@@ -27,7 +27,7 @@ func sameCRS(a, b *CRS) bool {
 func (c *CRS) lonLat() bool { return c.IsGeographic() || c.IsRotated() }
 
 // TransformCoords transforms coordinates from one CRS to another, through
-// their geographic coordinates (without datum shifts).
+// their geographic coordinates (without datum shifts: see NewTransformer).
 func TransformCoords(from, to *CRS, x, y float64) (float64, float64, error) {
 	if sameCRS(from, to) {
 		return x, y, nil
