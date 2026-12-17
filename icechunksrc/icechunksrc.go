@@ -21,6 +21,7 @@ import (
 
 	geozarr "github.com/solomonsealed/geozarr-go"
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
@@ -105,5 +106,5 @@ func (src *source) Group(ctx context.Context, p string) (*geozarr.GroupInfo, err
 }
 
 func (src *source) OpenArray(ctx context.Context, p string) (*zarr.Array, error) {
-	return src.s.OpenArray(ctx, nodePath(p))
+	return icezarr.OpenArray(ctx, src.s, nodePath(p), nil)
 }
