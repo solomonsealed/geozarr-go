@@ -174,6 +174,15 @@ them, and each place is commented in the tests:
   scalar coordinates and grid mappings. The generated datasets have no
   variables of the generated names but scalar coordinates, so none
   reaches this.
+- **Go refuses a chunks encoding other than ints.** xarray turns
+  `encoding["chunks"]` into a tuple and ignores it if its length is not the
+  variable's number of dimensions, as Go does for a list of ints. It
+  ignores anything else of the wrong length too: a string (`"bad"`, `""`,
+  or `"auto"`, except on a 4-dimensional variable), a list of floats or
+  strings, a dict. It also takes `True` for 1. Go refuses all of these
+  with the message xarray gives a value of the right length. The
+  generated encodings are ints or lists of ints, so none reaches this;
+  `TestChunkEncodings` in `write_safety_test.go` covers it.
 
 ## Wire format
 
