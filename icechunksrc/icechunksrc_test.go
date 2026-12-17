@@ -8,6 +8,7 @@ import (
 
 	geozarr "github.com/solomonsealed/geozarr-go"
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -29,7 +30,7 @@ func TestOpen(t *testing.T) {
 	if err := w.CreateGroup(ctx, "/r20m", nil); err != nil {
 		t.Fatal(err)
 	}
-	x, err := w.CreateArray(ctx, "/x", zarr.ArraySpec{Shape: []uint64{3}, DataType: "float64", DimensionNames: []string{"x"}})
+	x, err := icezarr.CreateArray(ctx, w, "/x", zarr.ArraySpec{Shape: []uint64{3}, DataType: "float64", DimensionNames: []string{"x"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +38,7 @@ func TestOpen(t *testing.T) {
 	if err := x.Write(ctx, []uint64{0}, nd); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.CreateArray(ctx, "/b02", zarr.ArraySpec{Shape: []uint64{2, 3}, DataType: "uint16", DimensionNames: []string{"y", "x"}}); err != nil {
+	if _, err := icezarr.CreateArray(ctx, w, "/b02", zarr.ArraySpec{Shape: []uint64{2, 3}, DataType: "uint16", DimensionNames: []string{"y", "x"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.Commit(ctx, "test data", nil); err != nil {
@@ -90,7 +91,7 @@ func TestStoreListsChunkPrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := w.CreateArray(ctx, "/b02", zarr.ArraySpec{Shape: []uint64{2, 4}, ChunkShape: []uint64{1, 2}, DataType: "uint16"})
+	a, err := icezarr.CreateArray(ctx, w, "/b02", zarr.ArraySpec{Shape: []uint64{2, 4}, ChunkShape: []uint64{1, 2}, DataType: "uint16"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
