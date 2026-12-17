@@ -20,8 +20,8 @@ import (
 // The write tests write random datasets with geozarr.Write and with
 // xarray's Dataset.to_zarr, and require the same stores: every metadata
 // document byte for byte, the same chunk keys, byte-identical chunks
-// where the codecs are deterministic (zstd and gzip compress differently
-// in Go), and the same stored values.
+// where the codecs are deterministic (zstd, gzip, zlib and lzma compress
+// differently in Go), and the same stored values.
 
 type pyStore struct {
 	Docs   map[string]string    `json:"docs"`
