@@ -121,7 +121,7 @@ func (o *oracle) isLive() bool { return o.live != nil }
 
 // pythonOracle returns the oracle for t's top-level test: live if
 // GEOZARR_PYTHON is set, otherwise replaying the test's recording (and
-// skipping the test if there is none).
+// failing the test if there is none).
 func pythonOracle(t testing.TB) *oracle {
 	t.Helper()
 	name, _, _ := strings.Cut(t.Name(), "/")
@@ -142,7 +142,7 @@ func pythonOracle(t testing.TB) *oracle {
 	}
 	f, err := os.Open(o.path())
 	if err != nil {
-		t.Skipf("no recording of %s (set GEOZARR_PYTHON to compare with Python live): %v", name, err)
+		t.Fatalf("no recording of %s (record it with GEOZARR_PYTHON and -geozarr.record): %v", name, err)
 	}
 	defer f.Close()
 	zr, err := gzip.NewReader(f)
@@ -366,7 +366,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// TestOracleVersions records the versions the comparison ran against.
+// TestOracleVersions records the versions the comparison runs against,
+// and requires the versions requirements.txt pins: recordings made with
+// other versions need recording again.
 func TestOracleVersions(t *testing.T) {
 	o := pythonOracle(t)
 	var v map[string]any
@@ -374,6 +376,40 @@ func TestOracleVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("comparing against %v", v)
+	pins, err := requirements("requirements.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	has, fix := "the recordings were made with", "record them again with GEOZARR_PYTHON and -geozarr.record"
+	if o.isLive() {
+		has, fix = "the oracle runs", "install requirements.txt"
+	}
+	for _, p := range pins {
+		if got, ok := v[p.name].(string); !ok || got != p.version {
+			t.Errorf("%s: pinned %s, but %s %v (%s)", p.name, p.version, has, v[p.name], fix)
+		}
+	}
+}
+
+// requirements returns the packages a requirements file pins.
+func requirements(path string) ([]struct{ name, version string }, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []struct{ name, version string }
+	for line := range strings.Lines(string(b)) {
+		line, _, _ = strings.Cut(line, "#")
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		name, version, ok := strings.Cut(line, "==")
+		if !ok {
+			return nil, fmt.Errorf("%s: %q does not pin a version", path, line)
+		}
+		out = append(out, struct{ name, version string }{strings.TrimSpace(name), strings.TrimSpace(version)})
+	}
+	return out, nil
 }
 
 // seed returns the seed of a test's random cases: def unless a live run

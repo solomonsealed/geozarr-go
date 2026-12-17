@@ -37,8 +37,10 @@ def unb64(s: str) -> bytes:
 
 @op
 def op_versions(req):
+    import affine
     import cftime
     import icechunk
+    import numcodecs
     import pandas
     import pyproj
     import rasterio
@@ -53,11 +55,13 @@ def op_versions(req):
         "pandas": pandas.__version__,
         "xarray": xarray.__version__,
         "zarr": zarr.__version__,
+        "numcodecs": numcodecs.__version__,
         "zarr-cm": zarr_cm.__version__ if hasattr(zarr_cm, "__version__") else "?",
         "cftime": cftime.__version__,
         "pyproj": pyproj.__version__,
         "proj": pyproj.proj_version_str,
         "rasterio": rasterio.__version__,
+        "affine": affine.__version__,
         "icechunk": icechunk.__version__,
         "rioxarray": rioxarray.__version__,
     }
