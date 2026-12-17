@@ -18,7 +18,9 @@ which handles the Zarr format, and covers the geospatial layers above it:
 - **multiscales** pyramids: opening levels and choosing one for a
   resolution, and building and writing pyramids;
 - **Icechunk** repositories, read and committed to, through
-  [icechunk-go](https://github.com/solomonsealed/icechunk-go).
+  [icechunk-go](https://github.com/solomonsealed/icechunk-go);
+- **GeoTIFFs and Cloud Optimized GeoTIFFs**, read as datasets as rioxarray
+  opens them, through [geotiff-go](https://github.com/solomonsealed/geotiff-go).
 
 It is pure Go, with no PROJ or GDAL.
 
@@ -37,10 +39,11 @@ import geozarr "github.com/solomonsealed/geozarr-go"
 
 ## Quick start
 
-Each snippet below comes from an example in [example_test.go](example_test.go)
-or [icechunksrc/example_test.go](icechunksrc/example_test.go), with a local
-store where the example uses one in memory. `go test` runs the examples,
-except the one that reads a public repository, which it only compiles.
+Each snippet below comes from an example in [example_test.go](example_test.go),
+[icechunksrc/example_test.go](icechunksrc/example_test.go) or
+[cogsrc/example_test.go](cogsrc/example_test.go), with a local store where
+the example uses one in memory. `go test` runs the examples, except the
+ones that read over the network, which it only compiles.
 
 A dataset, decoded and selected as xarray does
 ([`ExampleDataset_Sel`](example_test.go)):
@@ -246,6 +249,35 @@ if _, err := w.Commit(ctx, "Sentinel-2 B02", nil); err != nil {
 }
 ```
 
+A Cloud Optimized GeoTIFF, read over HTTP as a dataset by the `cogsrc`
+package ([`ExampleOpen`](cogsrc/example_test.go)):
+
+```go
+ctx := context.Background()
+st, err := httpstore.New("https://copernicus-dem-30m.s3.amazonaws.com", nil)
+if err != nil {
+	panic(err)
+}
+const tile = "Copernicus_DSM_COG_10_N70_00_E020_00_DEM"
+ds, err := cogsrc.Open(ctx, st, tile+"/"+tile+".tif", nil)
+if err != nil {
+	panic(err)
+}
+grid, err := ds.Grid(ctx, cogsrc.DataName)
+if err != nil {
+	panic(err)
+}
+w, err := grid.ClipBox(20.2, 70.4, 20.3, 70.5, nil)
+if err != nil {
+	panic(err)
+}
+heights, err := ds.Variable(cogsrc.DataName).Read(ctx, grid.Selectors(w)...)
+if err != nil {
+	panic(err)
+}
+fmt.Println(heights.Shape)
+```
+
 ## Features
 
 ### Datasets
@@ -378,6 +410,27 @@ multiscales group's CRS and dimensions, and the level's `spatial:transform`.
 `Multiscales.LevelFor` picks the coarsest level whose cells are no larger
 than a resolution. Cell sizes come from each level's transform, or from
 scales composed along `derived_from`.
+
+### GeoTIFFs
+
+`cogsrc.Open` opens a GeoTIFF from any zarr-go store as
+`xarray.open_dataset(path, engine="rasterio")` (rioxarray 0.24) does, with
+[geotiff-go](https://github.com/solomonsealed/geotiff-go) reading the file:
+
+- the pixels as `band_data`, `(band, y, x)` or `(y, x)` for one band, in
+  chunks that are the file's tiles, so a read fetches only the tiles it
+  touches;
+- nodata, scale and offset as `_FillValue`, `scale_factor` and
+  `add_offset`, which `Read` applies as xarray does; GDAL's metadata items,
+  band descriptions and units as rioxarray's attributes;
+- the coordinates of the cell centres, and the grid mapping rioxarray
+  writes: the transform (PixelIsPoint files shifted as GDAL shifts them),
+  and the CRS of the GeoKeys, an EPSG code or user-defined keys;
+- overviews as the levels of a multiscales layout, for `LevelFor` and
+  `OpenLevel`.
+
+See the [package documentation](cogsrc/cogsrc.go) for where it departs
+from rioxarray.
 
 ### Writing
 

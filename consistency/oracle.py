@@ -1111,6 +1111,68 @@ def op_rowcol(req):
 
 
 # ---------------------------------------------------------------------------
+# GeoTIFFs, as rioxarray and rasterio read them (cogsrc).
+
+
+def cog_description(da, cf):
+    """op_open_cog's description of a DataArray of open_rasterio."""
+    import pyproj
+    import xarray as xr
+    from xarray.conventions import decode_cf_variable
+
+    out = {
+        "dims": list(da.dims),
+        "values": to_wire(da.values),
+        "attrs": json_value(dict(da.attrs)),
+        "coords": {str(k): to_wire(da[k].values) for k in da.coords},
+        "spatial_ref": json_value(dict(da.spatial_ref.attrs)),
+        "transform": affine_list(da.rio.transform()),
+        "transform_recalc": affine_list(da.rio.transform(recalc=True)),
+        "bounds": list(da.rio.bounds()),
+        "resolution": list(da.rio.resolution()),
+        "crs": None,
+    }
+    if da.rio.crs is not None:
+        crs = pyproj.CRS.from_wkt(da.rio.crs.to_wkt())
+        t, h, w = da.rio.transform(), da.rio.height, da.rio.width
+        xy = [t * (c, r) for c, r in [(0.5, 0.5), (w - 0.5, 0.5), (0.5, h - 0.5), (w - 0.5, h - 0.5), (w / 2, h / 2)]]
+        to_geo = pyproj.Transformer.from_crs(crs, crs.geodetic_crs, always_xy=True)
+        out["crs"] = {"xy": [list(p) for p in xy], "lonlat": [list(to_geo.transform(x, y)) for x, y in xy]}
+    attrs = {k: v for k, v in da.attrs.items() if k in cf}
+    decoded = decode_cf_variable("band_data", xr.Variable(da.dims, da.values, attrs))
+    out["decoded"] = to_wire(decoded.values)
+    return out
+
+
+@op
+def op_open_cog(req):
+    """A GeoTIFF as rioxarray opens it: open_rasterio without masking
+    (stored values, attributes, coordinates, the grid mapping and the grid),
+    the values xarray's decode_cf_variable decodes with the attributes
+    among _FillValue, scale_factor and add_offset that req["cf"] names, the
+    geographic coordinates its CRS gives a few cell centres, and each
+    overview as rasterio reads it."""
+    import hashlib
+
+    import rasterio
+    import rioxarray
+
+    path = req["path"]
+    with open(path, "rb") as f:
+        if hashlib.sha256(f.read()).hexdigest() != req["sha256"]:
+            raise ValueError(f"{path} is not the file of the request")
+    with rioxarray.open_rasterio(path, mask_and_scale=False) as da:
+        out = cog_description(da, req["cf"])
+    out["overviews"] = []
+    with rasterio.open(path) as src:
+        n = len(src.overviews(1))
+    for i in range(n):
+        with rasterio.open(path, overview_level=i) as o:
+            out["overviews"].append({"transform": affine_list(o.transform), "values": to_wire(o.read())})
+    return out
+
+
+# ---------------------------------------------------------------------------
 
 
 def main():
