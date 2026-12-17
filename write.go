@@ -810,7 +810,11 @@ func itemSize(dt zarr.DataType) int {
 
 // encodingChunks reads a chunks encoding: an int for every dimension or
 // one per dimension; nil (zarr-python's guess) if unset or of the wrong
-// length.
+// length. Any other value is refused. xarray also ignores any other
+// sequence of the wrong length (a string, a list of floats) and takes True
+// for 1, but chunk sizes of another type are a mistake, and whether xarray
+// accepts them depends on the variable's number of dimensions ("auto" is
+// ignored, except on a 4-D variable).
 func encodingChunks(x any, ndim int) ([]uint64, error) {
 	toInt := func(v any) (uint64, bool) {
 		switch n := v.(type) {
