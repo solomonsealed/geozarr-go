@@ -552,6 +552,8 @@ session as its store.
 
 ## Testing
 
+See [Contributing](CONTRIBUTING.md) for the checks and PR workflow.
+
 `./scripts/check` runs CI's offline checks from any directory: formatting,
 module tidiness, vet, the js/wasm and wasip1/wasm builds, and the tests
 under the race detector, which replay the recorded Python answers. It needs
