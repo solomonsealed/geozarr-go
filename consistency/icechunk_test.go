@@ -101,7 +101,7 @@ func TestIcechunkDatasets(t *testing.T) {
 				t.Logf("refused: Go %v; Python %v", goErr, pyErr)
 				return
 			}
-			compareDataset(t, ds, data, py)
+			compareDataset(t, c.store, ds, data, py)
 			count("Icechunk datasets", 1)
 		})
 	}
@@ -123,10 +123,11 @@ var publicRepos = []struct {
 }
 
 func TestPublicIcechunk(t *testing.T) {
-	o := pythonOracle(t)
-	if !o.isLive() || os.Getenv("GEOZARR_ICECHUNK_LIVE") == "" {
+	// Not recorded, as it reads repositories that change.
+	if os.Getenv("GEOZARR_PYTHON") == "" || os.Getenv("GEOZARR_ICECHUNK_LIVE") == "" {
 		t.Skip("set GEOZARR_ICECHUNK_LIVE in a live run to compare public repositories")
 	}
+	o := pythonOracle(t)
 	ctx := context.Background()
 	for _, p := range publicRepos {
 		t.Run(p.name, func(t *testing.T) {
@@ -151,7 +152,7 @@ func TestPublicIcechunk(t *testing.T) {
 			if err := o.call("open_dataset", req, &py); err != nil {
 				t.Fatal(err)
 			}
-			compareDataset(t, ds, nil, py)
+			compareDataset(t, p.name, ds, nil, py)
 
 			req["var"] = p.variable
 			delete(req, "values")

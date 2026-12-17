@@ -37,8 +37,10 @@ def unb64(s: str) -> bytes:
 
 @op
 def op_versions(req):
+    import affine
     import cftime
     import icechunk
+    import numcodecs
     import pandas
     import pyproj
     import rasterio
@@ -53,11 +55,13 @@ def op_versions(req):
         "pandas": pandas.__version__,
         "xarray": xarray.__version__,
         "zarr": zarr.__version__,
+        "numcodecs": numcodecs.__version__,
         "zarr-cm": zarr_cm.__version__ if hasattr(zarr_cm, "__version__") else "?",
         "cftime": cftime.__version__,
         "pyproj": pyproj.__version__,
         "proj": pyproj.proj_version_str,
         "rasterio": rasterio.__version__,
+        "affine": affine.__version__,
         "icechunk": icechunk.__version__,
         "rioxarray": rioxarray.__version__,
     }
@@ -539,12 +543,18 @@ def open_xr(req):
 
 def variable_description(v, values=True):
     enc = {k: x for k, x in v.encoding.items() if k in CF_ENCODING_KEYS or k == "coordinates"}
+    data = None
+    if values:
+        data = v.values
+        stored = v.encoding.get("dtype")
+        if data.ndim == 0 and data.dtype.kind in "SU" and isinstance(stored, np.dtype) and stored.kind == data.dtype.kind:
+            data = np.asarray(data, dtype=stored)  # 0-d reads drop the width, as in describe_store
     return {
         "dims": list(v.dims),
         "shape": list(v.shape),
         "attrs": json_value(dict(v.attrs)),
         "encoding": json_value(enc),
-        "values": to_wire(v.values) if values else None,
+        "values": to_wire(data) if values else None,
     }
 
 

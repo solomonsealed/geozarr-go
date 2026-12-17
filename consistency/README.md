@@ -22,6 +22,10 @@ and requires that:
 - **written stores are identical**: every metadata document byte for byte,
   the same chunk keys, the same chunk bytes (except where Go compresses
   differently, below), and the same stored values;
+- **written datasets reopen**: Go and xarray both open the dataset Go
+  wrote, through consolidated metadata where it has some, and read the
+  same dimensions, coordinates, attributes, encodings and decoded values,
+  with every stored array at its stored shape;
 - **coordinates agree to 1e-6 m** (1e-9° for geographic coordinates) after
   transformation, forward and inverse. GDAL and PROJ are built with
   fused multiply-adds and Go projects with its own code, so they differ in
@@ -38,7 +42,7 @@ GEOZARR_PYTHON=.venv/bin/python go test ./consistency/
 A run takes about four minutes and ends with a summary line, e.g.
 
 ```
-consistency (live): 3588 CF grid mapping points, 78768 CRS points transformed, 110 Icechunk commits written, 7 Icechunk datasets, 58500 attribute operations, 1600 clip boxes, 3 datasets refused, 153 datasets written, 14496 documents validated, 221 georeferenced datasets written, 4568 grid properties, 10 known xarray issues, 360 ordered inserts, 197 pyramids written, 1600 rowcol points, 1190 selections, 272 transformed bounds, 96 variables compared, 3000 variables decoded, 300 write steps compared
+consistency (live): 3588 CF grid mapping points, 78768 CRS points transformed, 110 Icechunk commits written, 7 Icechunk datasets, 58500 attribute operations, 1600 clip boxes, 3 datasets refused, 673 datasets reopened, 153 datasets written, 14496 documents validated, 221 georeferenced datasets written, 4568 grid properties, 11 known xarray issues, 360 ordered inserts, 197 pyramids written, 1600 rowcol points, 1190 selections, 272 transformed bounds, 3785 variables compared, 3000 variables decoded, 300 write steps compared
 ```
 
 The random tests take `-geozarr.cases=N` and `-geozarr.seed=S` for longer
@@ -49,7 +53,10 @@ ERA5 from WeatherBench 2, and GLAD land cover) over the network.
 Without `GEOZARR_PYTHON`, the tests replay recordings of Python's answers
 (`testdata/recordings`, 7 MB, keyed by a hash of each request) and of the
 stores Python wrote (`testdata/stores`), in a few seconds. Datasets Go writes
-are written again, in memory. Re-record after changing a test:
+are written again, in memory. A test without a recording fails, and so does
+`TestOracleVersions` if the recordings were made with versions other than
+those `requirements.txt` pins (or, live, if Python has others). Re-record
+after changing a test, or the pins:
 
 ```sh
 GEOZARR_PYTHON=.venv/bin/python go test ./consistency/ -geozarr.record
@@ -159,6 +166,11 @@ them, and each place is commented in the tests:
   new variable longer or shorter than its dimension. xarray writes these,
   and then neither xarray nor Go opens the dataset. The generated writes
   keep every dimension's length, so none reaches this.
+- **xarray writes datetime64 values with NaT in units since a date before
+  1678, and cannot read them back**: decoding fills NaT with the
+  reference date, which `datetime64[ns]` cannot hold. Go writes the same
+  store, and cannot read it back either. The write tests count such
+  datasets as "known xarray issues" when they reopen them.
 - **Go keeps consolidated metadata current.** When xarray writes a group
   of a store that already has consolidated metadata, it drops the summary
   in that Zarr v3 group's own zarr.json, as Go does. The other summaries
