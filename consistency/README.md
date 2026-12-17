@@ -82,9 +82,9 @@ Accelerate multiplies by reciprocals. GDAL's densified bounds use fused
 multiply-adds, which decide which side of the equator a point near it
 falls on.
 
-`TestCOG` was recorded on Linux x86-64: what it compares (values as read
-and decoded, and coordinates within the tolerances above) doesn't depend
-on the platform.
+`TestCOG` and `TestWriteV2Compressors` were recorded on Linux x86-64.
+The COG comparison uses coordinate tolerances. The compressor test uses
+fixed integer and exactly representable floating-point samples.
 
 ## What is covered
 
@@ -101,6 +101,7 @@ on the platform.
 | `TestIcechunkDatasets` | The v3 datasets of `TestDatasets`, written to Icechunk repositories by xarray and icechunk-python, read by Go through `icechunksrc`. |
 | `TestConventionInsertOrdered` | zarr-cm's `insert` into attributes and data with keys in random orders: the same JSON text, keys in the same order. |
 | `TestWriteDatasets` | `Dataset.to_zarr` of random datasets, Zarr v2 and v3, at the root and in subgroups: every NumPy type and cftime dates, random attributes, and random encodings (CF: units, calendars, `dtype`, `scale_factor`, `add_offset`, `_FillValue`, `missing_value`, `_Unsigned`, `coordinates`; Zarr: chunks, shards, codecs, fill values), and datasets both refuse. Also datasets whose coordinates are named after one of their dimensions but have two. |
+| `TestWriteV2Compressors` | Zarr v2 writes through xarray and Go, including partial edge chunks. BZ2 at levels 1 and 9 must produce identical chunk bytes. LZMA in XZ and LZMA Alone format must decode to the same values. xarray also opens the Go-written dataset. |
 | `TestWriteAppend` | Appending along a dimension and writing regions (modes `a`, `a-`, `r+`) to stores written before, step by step. |
 | `TestWriteGeoreferencing` | rioxarray's `write_crs` and `write_transform` (the CF convention and `Convention.ZARR`, named grid mappings) on random datasets, with built-in codes and CF grid mappings of every kind, then `to_zarr`. |
 | `TestWritePyramids` | Multiscales pyramids of random datasets (floats over many magnitudes with NaN and infinities, every integer type, regular, irregular and integer coordinates, extra dimensions), `nearest` and `average`, factors 2 to 12, with random georeferencing: levels as xarray's `coarsen` computes them, the group's attributes as zarr-cm inserts them, written with `to_zarr`. |
@@ -141,14 +142,10 @@ them, and each place is commented in the tests:
 - **A CRS that PROJ reads but cannot project with** (exact UTM parameters on a
   sphere, say) also reads in Go, and its transformations fail
   (`CRS.Err`).
-- **zstd, gzip, zlib and lzma compress differently**: Go's compressors are
-  not libzstd, zlib and liblzma, so these codecs, and blosc with its zstd
-  or zlib compressor, write other bytes that decode to the same values.
-  Chunks of arrays whose metadata names any of them, or bz2, are compared
-  by their decoded values. Every other codec (including blosc with lz4,
-  Zarr v2's default) writes the same bytes. zarr-go's bz2 is a port of
-  libbzip2 and writes the same bytes too, but the generated writes use
-  neither bz2 nor lzma.
+- **zstd, gzip, zlib and lzma compress differently.** The comparison checks
+  decoded values for those codecs and for blosc with zstd or zlib. It also
+  checks chunk bytes for deterministic codecs, including bz2 and blosc
+  with lz4.
 - **The pyramid recipe is geozarr-go's.** No Python library builds GeoZarr
   pyramids from datasets in a standard way (zarr-cm and geozarr-toolkit
   write only the metadata), so the oracle builds them with the same recipe

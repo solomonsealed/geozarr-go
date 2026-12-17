@@ -178,7 +178,7 @@ var metadataNames = map[string]bool{"zarr.json": true, ".zarray": true, ".zattrs
 // deterministicCodecs reports whether the array whose metadata document is
 // doc compresses the same in Go and Python.
 func deterministicCodecs(doc string) bool {
-	for _, c := range []string{`"zstd"`, `"gzip"`, `"zlib"`, `"lzma"`, `"bz2"`} {
+	for _, c := range []string{`"zstd"`, `"gzip"`, `"zlib"`, `"lzma"`} {
 		if strings.Contains(doc, c) {
 			return false
 		}
@@ -806,6 +806,61 @@ func TestWriteDatasets(t *testing.T) {
 	}
 	count("datasets written", compared)
 	t.Logf("%d datasets written alike, %d refused by both", compared, refused)
+}
+
+// Use fixed values so the codec cases can be recorded without regenerating
+// the random dataset suite. The two chunk shapes leave partial edge chunks.
+func TestWriteV2Compressors(t *testing.T) {
+	o := pythonOracle(t)
+	shape := []uint64{13, 17}
+	ints := make([]int32, 13*17)
+	floats := make([]float64, len(ints))
+	for i := range ints {
+		ints[i] = int32(i/17%4 - 2)
+		floats[i] = float64(i*7919%1283-641) / 8
+	}
+	intData, err := zarr.FromSlice(shape, ints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floatData, err := zarr.FromSlice(shape, floats)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ds := &geozarr.DatasetSpec{}
+	for _, c := range []struct {
+		name, codec, config string
+		data                *zarr.NDArray
+		chunks              []int
+	}{
+		{"bz2_level1", "bz2", `{"level":1}`, intData, []int{5, 7}},
+		{"bz2_level9", "bz2", `{"level":9}`, floatData, []int{3, 4}},
+		{"lzma_xz", "lzma", `{"preset":1}`, floatData, []int{5, 7}},
+		{"lzma_alone", "lzma", `{"format":2,"preset":1}`, intData, []int{3, 4}},
+	} {
+		ds.Variables = append(ds.Variables, &geozarr.VariableSpec{
+			Name: c.name, Dims: []string{"y", "x"}, Data: &geozarr.Data{Values: c.data},
+			Encoding: map[string]any{
+				"chunks":      c.chunks,
+				"compressors": []zarr.CodecSpec{{Name: c.codec, Configuration: json.RawMessage(c.config)}},
+			},
+		})
+	}
+	opts := &geozarr.WriteOptions{ZarrFormat: 2}
+	const dir = "out/write_v2_compressors"
+	var py pyStore
+	if err := o.call("write_dataset", map[string]any{"path": dir + "/py", "dataset": datasetWire(ds, 2), "options": optionsWire(opts)}, &py); err != nil {
+		t.Fatal(err)
+	}
+	st := writeStore(o, dir+"/go")
+	if err := geozarr.Write(context.Background(), st, "", ds, opts); err != nil {
+		t.Fatal(err)
+	}
+	if compareStores(t, "v2 compressors", st, py) {
+		count("datasets written", 1)
+	}
+	compareReopened(t, o, "v2 compressors", st, dir+"/go", "", 0, py)
 }
 
 // firstDiff shows where two documents first differ.
