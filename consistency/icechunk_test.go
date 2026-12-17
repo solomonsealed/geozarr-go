@@ -2,10 +2,13 @@ package consistency
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,32 +46,96 @@ func icechunkFor(t *testing.T, o *oracle, name string) storage.Storage {
 		if err := o.call("make_store", map[string]any{"case": name, "path": path, "icechunk": true}, nil); err != nil {
 			t.Fatalf("writing repository %s: %v", name, err)
 		}
+		st := storage.NewLocal(path)
 		if *record {
-			if err := zipDir(path, zipPath); err != nil {
+			same, err := sameRecordedIcechunk(t.Context(), st, zipPath)
+			if err != nil {
 				t.Fatal(err)
 			}
+			if !same {
+				if err := zipDir(path, zipPath); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-		return storage.NewLocal(path)
+		return st
 	}
-	zr, err := zip.OpenReader(zipPath)
+	st, err := openIcechunkZip(zipPath)
 	if err != nil {
 		t.Fatalf("no recorded repository %s: %v", name, err)
 	}
+	return st
+}
+
+func openIcechunkZip(path string) (storage.Storage, error) {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, err
+	}
 	defer zr.Close()
-	objects := map[string][]byte{}
+	objects := make(map[string][]byte, len(zr.File))
 	for _, f := range zr.File {
 		r, err := f.Open()
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		b, err := io.ReadAll(r)
 		r.Close()
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		objects[f.Name] = b
 	}
-	return storage.NewMemory(objects)
+	return storage.NewMemory(objects), nil
+}
+
+// sameRecordedIcechunk compares the fixture's published values and format.
+// Icechunk assigns new object IDs on each recording of the same dataset.
+func sameRecordedIcechunk(ctx context.Context, fresh storage.Storage, zipPath string) (bool, error) {
+	archived, err := openIcechunkZip(zipPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	before, err := icechunk.Open(ctx, archived, nil)
+	if err != nil {
+		return false, err
+	}
+	after, err := icechunk.Open(ctx, fresh, nil)
+	if err != nil || before.SpecVersion() != after.SpecVersion() {
+		return false, err
+	}
+	want, err := icechunkFixtureValues(ctx, before)
+	if err != nil {
+		return false, err
+	}
+	got, err := icechunkFixtureValues(ctx, after)
+	if err != nil {
+		return false, err
+	}
+	return maps.EqualFunc(want, got, bytes.Equal), nil
+}
+
+func icechunkFixtureValues(ctx context.Context, repo *icechunk.Repository) (map[string][]byte, error) {
+	s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	if err != nil {
+		return nil, err
+	}
+	values := map[string][]byte{}
+	st := s.Store()
+	for key, err := range st.WalkKeys(ctx, "") {
+		if err != nil {
+			return nil, err
+		}
+		data, err := st.Get(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		values[key] = data
+	}
+	return values, nil
 }
 
 func TestIcechunkDatasets(t *testing.T) {
