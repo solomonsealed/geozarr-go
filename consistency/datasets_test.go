@@ -159,48 +159,49 @@ func TestDatasets(t *testing.T) {
 				count("datasets refused", 1)
 				return
 			}
-			compareDataset(t, ds, data, py)
+			compareDataset(t, c.store, ds, data, py)
 		})
 	}
 }
 
 // compareDataset compares a dataset Go opened, with every variable read
-// (or with data nil, none), with Python's description of it.
-func compareDataset(t *testing.T, ds *geozarr.Dataset, data map[string]*geozarr.Data, py pyDataset) {
+// (or with data nil, none), with Python's description of it. Messages
+// start with label.
+func compareDataset(t *testing.T, label string, ds *geozarr.Dataset, data map[string]*geozarr.Data, py pyDataset) {
 	t.Helper()
 	if fmt.Sprint(ds.Dims) != fmt.Sprint(py.Dims) {
-		t.Errorf("dims: Go %v, Python %v", ds.Dims, py.Dims)
+		t.Errorf("%s: dims: Go %v, Python %v", label, ds.Dims, py.Dims)
 	}
 	if a, b := canon(ds.Attributes), canon(pyTokens(py.Attrs)); a != b {
-		t.Errorf("attributes: Go %s, Python %s", a, b)
+		t.Errorf("%s: attributes: Go %s, Python %s", label, a, b)
 	}
 	if strings.Join(ds.Coords, ",") != strings.Join(py.Coords, ",") || strings.Join(ds.DataVars, ",") != strings.Join(py.DataVars, ",") {
-		t.Errorf("coords %v and data vars %v, Python %v and %v", ds.Coords, ds.DataVars, py.Coords, py.DataVars)
+		t.Errorf("%s: coords %v and data vars %v, Python %v and %v", label, ds.Coords, ds.DataVars, py.Coords, py.DataVars)
 	}
 	for name, pv := range py.Variables {
 		v := ds.Variables[name]
 		if v == nil {
-			t.Errorf("no variable %s", name)
+			t.Errorf("%s: no variable %s", label, name)
 			continue
 		}
 		if strings.Join(v.Dims, ",") != strings.Join(pv.Dims, ",") || fmt.Sprint(v.Shape) != fmt.Sprint(pv.Shape) {
-			t.Errorf("%s: dims %v %v, Python %v %v", name, v.Dims, v.Shape, pv.Dims, pv.Shape)
+			t.Errorf("%s: %s: dims %v %v, Python %v %v", label, name, v.Dims, v.Shape, pv.Dims, pv.Shape)
 		}
 		if a, b := canon(v.Attributes), canon(pyTokens(pv.Attrs)); a != b {
-			t.Errorf("%s: attributes: Go %s, Python %s", name, a, b)
+			t.Errorf("%s: %s: attributes: Go %s, Python %s", label, name, a, b)
 		}
 		if a, b := canon(v.Encoding), canon(pyTokens(pv.Encoding)); a != b {
-			t.Errorf("%s: encoding: Go %s, Python %s", name, a, b)
+			t.Errorf("%s: %s: encoding: Go %s, Python %s", label, name, a, b)
 		}
 		if data == nil {
 			// Not read.
 		} else if err := sameData(data[name], pv.Values); err != nil {
-			t.Errorf("%s: values: %v", name, err)
+			t.Errorf("%s: %s: values: %v", label, name, err)
 		}
 		count("variables compared", 1)
 	}
 	if len(ds.Variables) != len(py.Variables) {
-		t.Errorf("%d variables, Python %d", len(ds.Variables), len(py.Variables))
+		t.Errorf("%s: %d variables, Python %d", label, len(ds.Variables), len(py.Variables))
 	}
 }
 

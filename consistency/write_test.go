@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -291,6 +292,56 @@ func compareStores(t *testing.T, label string, st zarr.WritableStore, py pyStore
 		}
 	}
 	return true
+}
+
+// compareReopened opens the dataset Go wrote at group of st (at path
+// in live runs) with geozarr.Open and with xarray's open_zarr, both
+// through consolidated metadata where the store has some, and requires
+// that both open it and read the same dimensions, coordinates,
+// attributes, encodings and decoded values. Go must also find the arrays
+// of py, Python's description of its own store (which compareStores
+// compares Go's store with), at their stored shapes: a stale summary
+// would hide them. A write step after the first is numbered, to tell
+// its recorded answer from those of the steps before.
+func compareReopened(t *testing.T, o *oracle, label string, st zarr.Store, path, group string, step int, py pyStore) {
+	t.Helper()
+	label += ": reopened"
+	req := map[string]any{"path": path}
+	if group != "" {
+		req["group"] = group
+	}
+	if step > 0 {
+		req["step"] = step
+	}
+	var pyDS pyDataset
+	pyErr := o.call("open_dataset", req, &pyDS)
+	if pe := (*pyError)(nil); pyErr != nil && !errors.As(pyErr, &pe) {
+		t.Fatalf("%s: oracle: %v", label, pyErr)
+	}
+	ds, data, goErr := readAll(context.Background(), geozarr.StoreSource(st), group)
+	if goErr != nil && pyErr != nil && strings.Contains(goErr.Error(), "to datetime64[ns]") && pyErr.(*pyError).Type == "ValueError" {
+		// See README: xarray writes datetime64 values with NaT in units
+		// since a date before 1678, and so does Go, but neither decodes
+		// them.
+		count("known xarray issues", 1)
+		return
+	}
+	if goErr != nil || pyErr != nil {
+		t.Errorf("%s: Go %v, Python %v", label, goErr, pyErr)
+		return
+	}
+	compareDataset(t, label, ds, data, pyDS)
+	if len(ds.Variables) != len(py.Arrays) {
+		t.Errorf("%s: Go opened %d variables of the %d arrays stored", label, len(ds.Variables), len(py.Arrays))
+	}
+	for name, a := range py.Arrays {
+		if v := ds.Variables[name]; v == nil {
+			t.Errorf("%s: Go did not open the stored array %s", label, name)
+		} else if fmt.Sprint(v.Shape) != fmt.Sprint(a.Shape) {
+			t.Errorf("%s: %s has shape %v, stored %v", label, name, v.Shape, a.Shape)
+		}
+	}
+	count("datasets reopened", 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -683,6 +734,7 @@ func TestWriteDatasets(t *testing.T) {
 		if compareStores(t, label, st, py, group) {
 			compared++
 		}
+		compareReopened(t, o, label, st, dir+"/go", group, 0, py)
 		keepFailed(t, o, dir, failed)
 		if t.Failed() && i > 20 {
 			break
@@ -837,7 +889,9 @@ func TestWriteAppend(t *testing.T) {
 				break
 			}
 			kinds[k]++
-			if !compareStores(t, label, st, py) {
+			ok := compareStores(t, label, st, py)
+			compareReopened(t, o, label, st, dir+"/go", "", k, py)
+			if !ok {
 				break
 			}
 			steps++
@@ -881,6 +935,7 @@ func TestWriteGeoreferencing(t *testing.T) {
 		if compareStores(t, label, st, py) {
 			compared++
 		}
+		compareReopened(t, o, label, st, dir+"/go", "", 0, py)
 		keepFailed(t, o, dir, failed)
 		if t.Failed() && i > 20 {
 			break
