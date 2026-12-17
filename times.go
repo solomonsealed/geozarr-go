@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // CF times are decoded as xarray's CFDatetimeCoder and CFTimedeltaCoder do
@@ -658,16 +657,4 @@ func checkTimedeltaRange(c column, unit string) error {
 		}
 	}
 	return nil
-}
-
-// nanosToTimes returns datetime64[ns] values as time.Time values (UTC),
-// the zero Time for NaT.
-func nanosToTimes(ns []int64) []time.Time {
-	out := make([]time.Time, len(ns))
-	for i, v := range ns {
-		if v != nat {
-			out[i] = time.Unix(0, v).UTC()
-		}
-	}
-	return out
 }

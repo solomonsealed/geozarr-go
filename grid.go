@@ -71,15 +71,14 @@ type Grid struct {
 	// Stored is the transform stored with the variable, nil if none.
 	Stored *Affine
 
-	dims        []string
-	crs         *CRS
-	crsErr      error
-	storedErr   error
-	coords      bool    // XDim and YDim have coordinate variables
-	coordErr    error   // reading them failed
-	x0, x1      float64 // their first and last values
-	y0, y1      float64
-	transformOK bool
+	dims      []string
+	crs       *CRS
+	crsErr    error
+	storedErr error
+	coords    bool    // XDim and YDim have coordinate variables
+	coordErr  error   // reading them failed
+	x0, x1    float64 // their first and last values
+	y0, y1    float64
 }
 
 // CRS returns the grid's coordinate reference system, nil if it has none.

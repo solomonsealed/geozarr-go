@@ -20,14 +20,12 @@ var (
 	dtBool    = dtype{kind: 'b', size: 1}
 	dtInt64   = dtype{kind: 'i', size: 8}
 	dtUint64  = dtype{kind: 'u', size: 8}
-	dtFloat16 = dtype{kind: 'f', size: 2}
 	dtFloat32 = dtype{kind: 'f', size: 4}
 	dtFloat64 = dtype{kind: 'f', size: 8}
 	dtObject  = dtype{kind: 'O'}
 )
 
-func (d dtype) isInt() bool   { return d.kind == 'i' || d.kind == 'u' }
-func (d dtype) isFloat() bool { return d.kind == 'f' }
+func (d dtype) isInt() bool { return d.kind == 'i' || d.kind == 'u' }
 
 // String names d as NumPy does (str(np.dtype)).
 func (d dtype) String() string {

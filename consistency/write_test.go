@@ -911,7 +911,7 @@ func (g writeGen) georeference(ds *geozarr.DatasetSpec, n int) ([]any, error) {
 				step["crs"] = code
 			} else {
 				// A CRS from CF grid mapping parameters.
-				cg := cfGridGen{g.gen}
+				cg := cfGridGen(g)
 				var m map[string]any
 				for m == nil || m["crs_wkt"] != nil {
 					m, _ = cg.mapping()
