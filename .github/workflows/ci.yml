@@ -1,14 +1,34 @@
 name: ci
 
+# A pull request's commits run once, as the pull request. A push to any
+# branch ran them twice, doubling the demand for macOS runners, which are
+# scarce: a job that waits too long for one is cancelled without running a
+# step ("not acquired by Runner of type hosted").
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
+  # Nightly, on main: everything, with the tests on macOS too.
+  schedule:
+    - cron: "43 3 * * *"
+  # By hand, from the Actions tab or `gh workflow run ci`, on any branch.
+  workflow_dispatch:
+
+# A newer push to a pull request cancels the run it supersedes; every
+# commit to main is tested.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS runners can queue until GitHub cancels the job, and this
+        # job's macOS leg repeats the Linux checks, so it runs nightly and
+        # by hand, and Ubuntu always.
+        os: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -25,7 +45,8 @@ jobs:
   consistency:
     # Live comparison with the Python stack (see consistency/README.md), on
     # arm64 macOS, where the recordings were made: the reference libraries
-    # round differently elsewhere.
+    # round differently elsewhere. It runs for every event, so a pull
+    # request asks for one macOS runner per commit.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
