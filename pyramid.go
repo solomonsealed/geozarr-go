@@ -346,14 +346,18 @@ func (v *VariableSpec) coarsen(windows map[string]int, method string) (*Variable
 		step[i] = 1
 		trimmed[i] = outShape[i] * uint64(f)
 	}
-	all, err := v.Data.Float64s()
+	vals, err := v.Data.Float64s()
 	if err != nil {
 		return nil, err
 	}
-	idx := gather(shape, start, step, trimmed)
-	vals := make([]float64, len(idx))
-	for k, i := range idx {
-		vals[k] = all[i]
+	// Without trimmed cells, the values are already the ones to average.
+	if !slices.Equal(trimmed, shape) {
+		all := vals
+		idx := gather(shape, start, step, trimmed)
+		vals = make([]float64, len(idx))
+		for k, i := range idx {
+			vals[k] = all[i]
+		}
 	}
 	dt := v.Data.Values.DataType
 	var mean []float64
@@ -628,10 +632,15 @@ func (ds *DatasetSpec) grid() *Grid {
 		g.Width, g.Height = int(sizes[x]), int(sizes[y])
 	}
 	g.Stored, g.storedErr = ds.storedTransform()
-	cx, cy := ds.coordVar(x), ds.coordVar(y)
+	// A variable named after a dimension is a coordinate, of any
+	// dimensions.
+	cx, cy := ds.Variable(x), ds.Variable(y)
 	if ok && cx != nil && cy != nil {
 		g.coords = true
-		g.x0, g.x1, g.coordErr = cx.ends()
+		g.coordErr = oneDimensional(x, len(cx.Dims), y, len(cy.Dims))
+		if g.coordErr == nil {
+			g.x0, g.x1, g.coordErr = cx.ends()
+		}
 		if g.coordErr == nil {
 			g.y0, g.y1, g.coordErr = cy.ends()
 		}

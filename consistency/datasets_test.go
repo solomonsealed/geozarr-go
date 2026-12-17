@@ -115,6 +115,8 @@ var datasetCases = []struct{ store, group string }{
 	{"conflicting_dimensions", ""},
 	{"numeric_fill_attribute", ""},
 	{"selection", ""},
+	{"coordinates_2d_v3", ""},
+	{"coordinates_2d_v2", ""},
 }
 
 // openAndRead opens a dataset and reads every variable, as describing it
@@ -208,7 +210,6 @@ func compareDataset(t *testing.T, label string, ds *geozarr.Dataset, data map[st
 // selGen generates label selections from an index's labels.
 type selGen struct {
 	gen
-	ix     *geozarr.Index
 	labels []any // the index's labels
 	kind   string
 }

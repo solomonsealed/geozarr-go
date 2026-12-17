@@ -374,6 +374,11 @@ func (c *Convention) Attributes(data map[string]any, label string) (map[string]a
 // declarations are kept; one of the same convention is replaced, so
 // inserting at another revision updates it. Keys of data already in attrs
 // are an error unless overwrite is set.
+//
+// The declaration is named as zarr-cm names it, "proj" and "spatial" for
+// those conventions. rioxarray recognizes only "proj:" and "spatial:", the
+// names DatasetSpec.WriteCRS and WriteTransform write with
+// GeoOptions.Zarr, so use those for data rioxarray reads.
 func (c *Convention) Insert(attrs, data map[string]any, label string, overwrite bool) (map[string]any, error) {
 	attrs, err := normalizeObject(attrs)
 	if err != nil {
@@ -549,6 +554,7 @@ func plainJSON(v any) any {
 // insert orders its result: attrs, then the data's new keys (existing
 // keys keep their place), the declarations in place (or last), existing
 // declarations as they were and the convention's in zarr-cm's key order.
+// As with Insert, rioxarray does not recognize the declaration's name.
 func (c *Convention) InsertAttrs(attrs, data Attrs, label string, overwrite bool) (Attrs, error) {
 	plainAttrs, _ := plainJSON(attrs).(map[string]any)
 	plainData, _ := plainJSON(data).(map[string]any)

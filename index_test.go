@@ -317,3 +317,46 @@ func TestIndexReadRetried(t *testing.T) {
 		t.Errorf("after the failure: %v, %v", sel, err)
 	}
 }
+
+// BenchmarkSelNearest selects, with "nearest", the label halfway between
+// the last two of a cached index of 10, 20, 30, ... (or of those labels
+// in decreasing order).
+func BenchmarkSelNearest(b *testing.B) {
+	ctx := b.Context()
+	for _, order := range []string{"increasing", "decreasing"} {
+		for _, n := range []int{1_000, 10_000, 100_000} {
+			x := make([]int64, n)
+			for i := range x {
+				x[i] = 10 * int64(i+1)
+			}
+			if order == "decreasing" {
+				slices.Reverse(x)
+			}
+			a, err := zarr.FromSlice([]uint64{uint64(n)}, x)
+			if err != nil {
+				b.Fatal(err)
+			}
+			s := zarr.NewMemoryStore()
+			spec := &geo.DatasetSpec{Variables: []*geo.VariableSpec{{Name: "x", Dims: []string{"x"}, Data: &geo.Data{Values: a}}}}
+			if err := geo.Write(ctx, s, "", spec, nil); err != nil {
+				b.Fatal(err)
+			}
+			ds, err := geo.Open(ctx, geo.StoreSource(s), "")
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := ds.Index(ctx, "x"); err != nil {
+				b.Fatal(err)
+			}
+			labels := map[string]any{"x": (x[n-2] + x[n-1]) / 2}
+			opts := &geo.SelOptions{Method: "nearest"}
+			b.Run(fmt.Sprintf("%s/n=%d", order, n), func(b *testing.B) {
+				for b.Loop() {
+					if _, err := ds.Sel(ctx, labels, opts); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

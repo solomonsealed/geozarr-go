@@ -393,7 +393,7 @@ func (g cfGen) caseOf() cfCase {
 				f = math.Max(lo, math.Min(hi, f))
 			}
 			nd := array(dt, []uint64{1}, []float64{f})
-			v := any(f)
+			var v any
 			if isFloat {
 				v = fmt.Sprintf("%v", f)
 			} else if dt == "bool" {

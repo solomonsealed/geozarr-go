@@ -168,8 +168,9 @@ func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *Wri
 
 // dimLengths checks that the dataset is one xarray can hold: each
 // variable's dimensions name the axes of its values, the variables agree
-// on the dimensions' lengths, and a variable named after a dimension is
-// its coordinate. It returns the lengths.
+// on the dimensions' lengths, and a variable named after a dimension has
+// that dimension (it is its coordinate, and its index if it is 1-D). It
+// returns the lengths.
 func (ds *DatasetSpec) dimLengths() (map[string]uint64, error) {
 	dims := map[string]uint64{}
 	from := map[string]string{}
@@ -186,7 +187,7 @@ func (ds *DatasetSpec) dimLengths() (map[string]uint64, error) {
 		}
 	}
 	for _, v := range ds.Variables {
-		if _, isDim := dims[v.Name]; isDim && !slices.Equal(v.Dims, []string{v.Name}) {
+		if _, isDim := dims[v.Name]; isDim && !slices.Contains(v.Dims, v.Name) {
 			return nil, fmt.Errorf("geozarr: variable %q has the name of a dimension but dimensions %v", v.Name, v.Dims)
 		}
 	}
@@ -213,10 +214,10 @@ func (w *writer) prepare(ctx context.Context) error {
 	}
 	vars := w.ds.Variables
 	if w.region != nil {
-		// Region writes leave the indexes (dimension coordinates) out.
+		// Region writes leave the indexes (1-D dimension coordinates)
+		// out.
 		vars = slices.DeleteFunc(slices.Clone(vars), func(v *VariableSpec) bool {
-			_, isDim := w.dims[v.Name]
-			return isDim
+			return slices.Equal(v.Dims, []string{v.Name})
 		})
 	}
 	specs, attrs, err := encodeCoordinates(vars, w.ds.Attrs, w.dims)
@@ -810,7 +811,11 @@ func itemSize(dt zarr.DataType) int {
 
 // encodingChunks reads a chunks encoding: an int for every dimension or
 // one per dimension; nil (zarr-python's guess) if unset or of the wrong
-// length.
+// length. Any other value is refused. xarray also ignores any other
+// sequence of the wrong length (a string, a list of floats) and takes True
+// for 1, but chunk sizes of another type are a mistake, and whether xarray
+// accepts them depends on the variable's number of dimensions ("auto" is
+// ignored, except on a 4-D variable).
 func encodingChunks(x any, ndim int) ([]uint64, error) {
 	toInt := func(v any) (uint64, bool) {
 		switch n := v.(type) {

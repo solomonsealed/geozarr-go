@@ -71,26 +71,31 @@ Accelerate multiplies by reciprocals. GDAL's densified bounds use fused
 multiply-adds, which decide which side of the equator a point near it
 falls on.
 
+`TestCOG` was recorded on Linux x86-64: what it compares (values as read
+and decoded, and coordinates within the tolerances above) doesn't depend
+on the platform.
+
 ## What is covered
 
 | Test | What it compares |
 |---|---|
 | `TestConventionDocuments`, `TestConventionAttributes` | The proj, spatial and multiscales conventions, every revision zarr-cm knows: validating random and mutated documents and attributes, detecting, extracting, inserting and creating declarations and properties, with zarr-cm's errors. |
 | `TestCFDecode` | xarray's `decode_cf_variable` on random variables: every NumPy type, `_FillValue` and `missing_value` (as NumPy and Python scalars, and with `_Unsigned`), `scale_factor` and `add_offset` (with xarray's choice of float type), times in every unit and calendar (pandas and cftime, out-of-range and fractional values), timedeltas and booleans. |
-| `TestDatasets` | `xarray.open_zarr` of stores zarr-python and xarray wrote: v2, v3 and consolidated, dimensions, coordinates (`coordinates` attributes, bounds), attributes, encodings and values, and stores both refuse. |
+| `TestDatasets` | `xarray.open_zarr` of stores zarr-python and xarray wrote: v2, v3 and consolidated, dimensions, coordinates (`coordinates` attributes, bounds, coordinates of two dimensions named after one), attributes, encodings and values, and stores both refuse. |
 | `TestSel` | `Dataset.sel` on random labels of every index type (float, integer, datetime, timedelta, string; increasing, decreasing, unsorted, duplicated): scalars, lists, slices with steps, partial date strings, and the `nearest`, `pad` and `backfill` methods with tolerances. |
 | `TestCRSCodes` | Every built-in EPSG code (UTM zones sampled), read from every form pyproj writes it in (the code, WKT1, ESRI WKT, WKT2 2015 and 2019, PROJJSON, PROJ string, CF): points of its area of use transformed forward and back. |
 | `TestCRSCF` | pyproj's `CRS.from_cf` on random CF grid mappings of every kind Go reads, with random ellipsoids and parameters, and the points they transform. |
-| `TestGrids` | rioxarray on random datasets Go writes: spatial dimensions (by name, CF attributes or `spatial:dimensions`), the CRS (grid mapping, `proj:*`, `crs`), stored transforms (`GeoTransform`, `spatial:transform` including node registration, `transform`), `transform`, `resolution` and `bounds` with and without `recalc`, and the windows `clip_box` selects (boxes in the grid's CRS or in longitude and latitude, `auto_expand`, one-dimensional windows), with rioxarray's errors. |
+| `TestGrids` | rioxarray on random datasets Go writes: spatial dimensions (by name, CF attributes or `spatial:dimensions`), the CRS (grid mapping, `proj:*`, `crs`), stored transforms (`GeoTransform`, `spatial:transform` including node registration, `transform`), `transform`, `resolution` and `bounds` with and without `recalc`, and the windows `clip_box` selects (boxes in the grid's CRS or in longitude and latitude, `auto_expand`, one-dimensional windows), with rioxarray's errors. Also curvilinear grids, whose x or y coordinates have both spatial dimensions. |
 | `TestTransformBounds`, `TestRowCol` | rasterio's `transform_bounds` (GDAL's, with densified edges, the antimeridian and poles) between random boxes of common CRSs, and `rowcol` of random transforms. |
 | `TestIcechunkDatasets` | The v3 datasets of `TestDatasets`, written to Icechunk repositories by xarray and icechunk-python, read by Go through `icechunksrc`. |
 | `TestConventionInsertOrdered` | zarr-cm's `insert` into attributes and data with keys in random orders: the same JSON text, keys in the same order. |
-| `TestWriteDatasets` | `Dataset.to_zarr` of random datasets, Zarr v2 and v3, at the root and in subgroups: every NumPy type and cftime dates, random attributes, and random encodings (CF: units, calendars, `dtype`, `scale_factor`, `add_offset`, `_FillValue`, `missing_value`, `_Unsigned`, `coordinates`; Zarr: chunks, shards, codecs, fill values), and datasets both refuse. |
+| `TestWriteDatasets` | `Dataset.to_zarr` of random datasets, Zarr v2 and v3, at the root and in subgroups: every NumPy type and cftime dates, random attributes, and random encodings (CF: units, calendars, `dtype`, `scale_factor`, `add_offset`, `_FillValue`, `missing_value`, `_Unsigned`, `coordinates`; Zarr: chunks, shards, codecs, fill values), and datasets both refuse. Also datasets whose coordinates are named after one of their dimensions but have two. |
 | `TestWriteAppend` | Appending along a dimension and writing regions (modes `a`, `a-`, `r+`) to stores written before, step by step. |
 | `TestWriteGeoreferencing` | rioxarray's `write_crs` and `write_transform` (the CF convention and `Convention.ZARR`, named grid mappings) on random datasets, with built-in codes and CF grid mappings of every kind, then `to_zarr`. |
 | `TestWritePyramids` | Multiscales pyramids of random datasets (floats over many magnitudes with NaN and infinities, every integer type, regular, irregular and integer coordinates, extra dimensions), `nearest` and `average`, factors 2 to 12, with random georeferencing: levels as xarray's `coarsen` computes them, the group's attributes as zarr-cm inserts them, written with `to_zarr`. |
 | `TestWriteIcechunk` | Datasets and pyramids written to new Icechunk repositories and committed, by `icechunksrc` and by `icechunk.xarray.to_icechunk`: the same nodes, chunks and values. icechunk-python also reads Go's repository, and finds what it finds in its own. |
 | `TestPublicIcechunk` | (opt-in) Public Icechunk repositories: structure, grid and clip windows. |
+| `TestCOG` | GeoTIFFs opened through `cogsrc`, against rioxarray's `open_rasterio` and rasterio: stored values (whole, and a window across tiles), attributes, coordinates, the grid mapping, the transform, bounds and resolution, the CRS at a few cell centres (from EPSG codes and user-defined GeoKeys), the values xarray's CF decoding gives, and each overview. The files, in `cogsrc/testdata`, are written by GDAL with `gen_cogs.py`; its docstring lists what each covers. |
 
 ## Where Go and Python differ on purpose
 
@@ -183,6 +188,15 @@ them, and each place is commented in the tests:
   scalar coordinates and grid mappings. The generated datasets have no
   variables of the generated names but scalar coordinates, so none
   reaches this.
+- **Go refuses a chunks encoding other than ints.** xarray turns
+  `encoding["chunks"]` into a tuple and ignores it if its length is not the
+  variable's number of dimensions, as Go does for a list of ints. It
+  ignores anything else of the wrong length too: a string (`"bad"`, `""`,
+  or `"auto"`, except on a 4-dimensional variable), a list of floats or
+  strings, a dict. It also takes `True` for 1. Go refuses all of these
+  with the message xarray gives a value of the right length. The
+  generated encodings are ints or lists of ints, so none reaches this;
+  `TestChunkEncodings` in `write_safety_test.go` covers it.
 
 ## Wire format
 

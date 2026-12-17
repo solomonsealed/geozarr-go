@@ -17,8 +17,9 @@ import (
 //
 // Coordinates go from the CRS's own geographic coordinates: longitude and
 // latitude in degrees on its ellipsoid, relative to its prime meridian.
-// Datum shifts (from WGS 84, say) are not applied; for most data they are
-// below a pixel, but they can reach some hundred metres.
+// Datum shifts (from WGS 84, say) are not applied, except by a
+// Transformer; for most data they are below a pixel, but they can reach
+// some hundred metres.
 type CRS struct {
 	// Name is the CRS's name, if its definition gives one.
 	Name string

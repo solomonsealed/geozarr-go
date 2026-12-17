@@ -427,6 +427,36 @@ def store_numeric_fill_attribute(path, rng):
     a.attrs.update({"_FillValue": -9999.0})
 
 
+def coordinates_2d(rng):
+    """Coordinates named after one of their dimensions, of two: x and y of
+    a curvilinear grid (y transposed), and a time for each row."""
+    import pandas as pd
+    import xarray as xr
+
+    xx, yy = np.meshgrid(np.linspace(-10.0, 5.0, 4), np.linspace(40.0, 50.0, 3))
+    time = pd.date_range("2020-01-01", periods=6, freq="6h").values.reshape(2, 3)
+    ds = xr.Dataset(
+        {"b": (("time", "y", "x"), rng.normal(285, 10, (2, 3, 4)).astype("f4"), {"units": "K"})},
+        coords={
+            "x": (("y", "x"), xx + 0.25 * yy, {"standard_name": "longitude"}),
+            "y": (("x", "y"), (yy - 0.25 * xx).T, {"standard_name": "latitude"}),
+            "time": (("time", "y"), time),
+        },
+    )
+    ds["time"].encoding = {"units": "hours since 2020-01-01"}
+    return ds
+
+
+@store
+def store_coordinates_2d_v3(path, rng):
+    coordinates_2d(rng).to_zarr(path, zarr_format=3, consolidated=False)
+
+
+@store
+def store_coordinates_2d_v2(path, rng):
+    coordinates_2d(rng).to_zarr(path, zarr_format=2, consolidated=True)
+
+
 def selection_coords(rng):
     import pandas as pd
     import xarray as xr
@@ -1084,6 +1114,68 @@ def op_rowcol(req):
 
     rows, cols = rasterio.transform.rowcol(Affine(*req["transform"]), req["xs"], req["ys"], op=float)
     return {"rows": [float(r) for r in np.atleast_1d(rows)], "cols": [float(c) for c in np.atleast_1d(cols)]}
+
+
+# ---------------------------------------------------------------------------
+# GeoTIFFs, as rioxarray and rasterio read them (cogsrc).
+
+
+def cog_description(da, cf):
+    """op_open_cog's description of a DataArray of open_rasterio."""
+    import pyproj
+    import xarray as xr
+    from xarray.conventions import decode_cf_variable
+
+    out = {
+        "dims": list(da.dims),
+        "values": to_wire(da.values),
+        "attrs": json_value(dict(da.attrs)),
+        "coords": {str(k): to_wire(da[k].values) for k in da.coords},
+        "spatial_ref": json_value(dict(da.spatial_ref.attrs)),
+        "transform": affine_list(da.rio.transform()),
+        "transform_recalc": affine_list(da.rio.transform(recalc=True)),
+        "bounds": list(da.rio.bounds()),
+        "resolution": list(da.rio.resolution()),
+        "crs": None,
+    }
+    if da.rio.crs is not None:
+        crs = pyproj.CRS.from_wkt(da.rio.crs.to_wkt())
+        t, h, w = da.rio.transform(), da.rio.height, da.rio.width
+        xy = [t * (c, r) for c, r in [(0.5, 0.5), (w - 0.5, 0.5), (0.5, h - 0.5), (w - 0.5, h - 0.5), (w / 2, h / 2)]]
+        to_geo = pyproj.Transformer.from_crs(crs, crs.geodetic_crs, always_xy=True)
+        out["crs"] = {"xy": [list(p) for p in xy], "lonlat": [list(to_geo.transform(x, y)) for x, y in xy]}
+    attrs = {k: v for k, v in da.attrs.items() if k in cf}
+    decoded = decode_cf_variable("band_data", xr.Variable(da.dims, da.values, attrs))
+    out["decoded"] = to_wire(decoded.values)
+    return out
+
+
+@op
+def op_open_cog(req):
+    """A GeoTIFF as rioxarray opens it: open_rasterio without masking
+    (stored values, attributes, coordinates, the grid mapping and the grid),
+    the values xarray's decode_cf_variable decodes with the attributes
+    among _FillValue, scale_factor and add_offset that req["cf"] names, the
+    geographic coordinates its CRS gives a few cell centres, and each
+    overview as rasterio reads it."""
+    import hashlib
+
+    import rasterio
+    import rioxarray
+
+    path = req["path"]
+    with open(path, "rb") as f:
+        if hashlib.sha256(f.read()).hexdigest() != req["sha256"]:
+            raise ValueError(f"{path} is not the file of the request")
+    with rioxarray.open_rasterio(path, mask_and_scale=False) as da:
+        out = cog_description(da, req["cf"])
+    out["overviews"] = []
+    with rasterio.open(path) as src:
+        n = len(src.overviews(1))
+    for i in range(n):
+        with rasterio.open(path, overview_level=i) as o:
+            out["overviews"].append({"transform": affine_list(o.transform), "values": to_wire(o.read())})
+    return out
 
 
 # ---------------------------------------------------------------------------

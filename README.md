@@ -18,7 +18,9 @@ which handles the Zarr format, and covers the geospatial layers above it:
 - **multiscales** pyramids: opening levels and choosing one for a
   resolution, and building and writing pyramids;
 - **Icechunk** repositories, read and committed to, through
-  [icechunk-go](https://github.com/solomonsealed/icechunk-go).
+  [icechunk-go](https://github.com/solomonsealed/icechunk-go);
+- **GeoTIFFs and Cloud Optimized GeoTIFFs**, read as datasets as rioxarray
+  opens them, through [geotiff-go](https://github.com/solomonsealed/geotiff-go).
 
 It is pure Go, with no PROJ or GDAL.
 
@@ -37,10 +39,11 @@ import geozarr "github.com/solomonsealed/geozarr-go"
 
 ## Quick start
 
-Each snippet below comes from an example in [example_test.go](example_test.go)
-or [icechunksrc/example_test.go](icechunksrc/example_test.go), with a local
-store where the example uses one in memory. `go test` runs the examples,
-except the one that reads a public repository, which it only compiles.
+Each snippet below comes from an example in [example_test.go](example_test.go),
+[icechunksrc/example_test.go](icechunksrc/example_test.go) or
+[cogsrc/example_test.go](cogsrc/example_test.go), with a local store where
+the example uses one in memory. `go test` runs the examples, except the
+ones that read over the network, which it only compiles.
 
 A dataset, decoded and selected as xarray does
 ([`ExampleDataset_Sel`](example_test.go)):
@@ -246,6 +249,35 @@ if _, err := w.Commit(ctx, "Sentinel-2 B02", nil); err != nil {
 }
 ```
 
+A Cloud Optimized GeoTIFF, read over HTTP as a dataset by the `cogsrc`
+package ([`ExampleOpen`](cogsrc/example_test.go)):
+
+```go
+ctx := context.Background()
+st, err := httpstore.New("https://copernicus-dem-30m.s3.amazonaws.com", nil)
+if err != nil {
+	panic(err)
+}
+const tile = "Copernicus_DSM_COG_10_N70_00_E020_00_DEM"
+ds, err := cogsrc.Open(ctx, st, tile+"/"+tile+".tif", nil)
+if err != nil {
+	panic(err)
+}
+grid, err := ds.Grid(ctx, cogsrc.DataName)
+if err != nil {
+	panic(err)
+}
+w, err := grid.ClipBox(20.2, 70.4, 20.3, 70.5, nil)
+if err != nil {
+	panic(err)
+}
+heights, err := ds.Variable(cogsrc.DataName).Read(ctx, grid.Selectors(w)...)
+if err != nil {
+	panic(err)
+}
+fmt.Println(heights.Shape)
+```
+
 ## Features
 
 ### Datasets
@@ -255,8 +287,9 @@ if _, err := w.Commit(ctx, "Sentinel-2 B02", nil); err != nil {
 - Zarr v3 dimensions come from `dimension_names`, and Zarr v2 dimensions from
   `_ARRAY_DIMENSIONS`.
 - Consolidated metadata is used when present.
-- Coordinates are dimension coordinates and the variables `coordinates`
-  attributes name.
+- Coordinates are the variables named after one of their dimensions, and
+  the variables `coordinates` attributes name. Only 1-D ones are indexes:
+  a curvilinear grid's `x(y, x)` is a coordinate, and `Sel` refuses `x`.
 - NCZarr's hidden attributes are dropped.
 - Dimension sizes that conflict, or arrays without dimension names, are
   refused as xarray refuses them.
@@ -324,6 +357,13 @@ PROJJSON, or WKT1 spelling it "NAD83_National_Spatial_Reference_System_2011"
 (GDAL) or "D_NAD_1983_2011" (ESRI). `CRS.VerticalDatum` is a compound CRS's
 vertical datum ("North American Vertical Datum 1988").
 
+`VerticalShift` shifts heights with geoid grids, as PROJ's `vgridshift`
+does: from NAVD88 to NAD83(2011) ellipsoidal heights with GEOID18, or from
+WGS 84 ellipsoidal heights to EGM2008 with its inverse, say. Grids are not
+bundled: `ReadGTX` reads PROJ's and VDatum's GTX files, and
+`ReadVerticalGrid` a dataset's variable (all of it, or the nodes around an
+area), such as a grid in a Zarr store.
+
 Projections, ported from PROJ 9.8:
 
 - transverse Mercator (Poder/Engsager) and UTM;
@@ -342,6 +382,13 @@ coordinates. `TransformCoords` and `TransformBounds` transform between
 CRSs; `TransformBounds` works as GDAL's `OCTTransformBounds`, with densified
 edges, the antimeridian and poles.
 
+`NewTransformer` also shifts datums, as PROJ's `proj_create_crs_to_crs`
+does, between NAD83(2011), ITRF2008, ITRF2014, ITRF2020 and WGS 84's G1762,
+G2139 and G2296 realizations: through the EPSG dataset's time-dependent
+(15-parameter) Helmert transformations, at the coordinates' epoch, and the
+same steps PROJ chooses. `Helmert`, `CRS.Geocentric` and `CRS.Geodetic`
+are its parts.
+
 ### Georeferencing
 
 `Dataset.Grid` finds a variable's georeferencing as rioxarray (0.24) does:
@@ -355,9 +402,11 @@ GeoZarr's rules apply on top: arrays inherit their group's proj and spatial
 properties, every revision's declarations count, and node-registered
 transforms locate cell centres.
 
-`Resolution`, `Bounds` and `Transform` follow rioxarray. `ClipBox` selects
-the window `clip_box` selects, including `auto_expand` and boxes in another
-CRS. `RowCol` finds the cell containing a point, as rasterio does.
+`Resolution`, `Bounds` and `Transform` follow rioxarray, and like it fail
+with `ErrCoordinateDimensions` when the X or Y coordinate has two
+dimensions. `ClipBox` selects the window `clip_box` selects, including
+`auto_expand` and boxes in another CRS. `RowCol` finds the cell containing a
+point, as rasterio does.
 
 ### Multiscales
 
@@ -368,6 +417,27 @@ multiscales group's CRS and dimensions, and the level's `spatial:transform`.
 `Multiscales.LevelFor` picks the coarsest level whose cells are no larger
 than a resolution. Cell sizes come from each level's transform, or from
 scales composed along `derived_from`.
+
+### GeoTIFFs
+
+`cogsrc.Open` opens a GeoTIFF from any zarr-go store as
+`xarray.open_dataset(path, engine="rasterio")` (rioxarray 0.24) does, with
+[geotiff-go](https://github.com/solomonsealed/geotiff-go) reading the file:
+
+- the pixels as `band_data`, `(band, y, x)` or `(y, x)` for one band, in
+  chunks that are the file's tiles, so a read fetches only the tiles it
+  touches;
+- nodata, scale and offset as `_FillValue`, `scale_factor` and
+  `add_offset`, which `Read` applies as xarray does; GDAL's metadata items,
+  band descriptions and units as rioxarray's attributes;
+- the coordinates of the cell centres, and the grid mapping rioxarray
+  writes: the transform (PixelIsPoint files shifted as GDAL shifts them),
+  and the CRS of the GeoKeys, an EPSG code or user-defined keys;
+- overviews as the levels of a multiscales layout, for `LevelFor` and
+  `OpenLevel`.
+
+See the [package documentation](cogsrc/cogsrc.go) for where it departs
+from rioxarray.
 
 ### Writing
 
@@ -418,6 +488,21 @@ match its values' shape, or two lengths for one dimension.
 `Convention.InsertAttrs` inserts a convention's properties into ordered
 attributes as zarr-cm's `insert` does, keeping its key order.
 
+For rioxarray, write georeferencing with `WriteCRS` and `WriteTransform`
+and `GeoOptions{Zarr: true}`, not with `InsertAttrs`. The two name the
+proj and spatial conventions' declarations differently: `WriteCRS` and
+`WriteTransform` as rioxarray does, `proj:` and `spatial:`, and
+`InsertAttrs` as zarr-cm (0.5) does in every revision, `proj` and
+`spatial`. rioxarray finds a convention by its name alone
+(`has_convention_declared` in
+[`rioxarray/_convention/zarr.py`](https://github.com/vylor/rioxarray/blob/0.24.0/rioxarray/_convention/zarr.py#L36-L59),
+rioxarray 0.24.0), so it passes over the second without an error:
+`rio.crs` is `None`, and `rio.transform()` comes from the coordinates, or
+is the identity without them. It also reads only the attributes of the
+object it is called on, so it finds what `WriteCRS` writes on the dataset
+(`ds.rio.crs`), not on its variables. geozarr-go finds a convention by its
+UUID or schema URL, and reads both, as GDAL (3.13) does.
+
 `BuildPyramid` builds a multiscales pyramid of a dataset:
 
 - each level coarsens the one before by a factor along the spatial
@@ -456,10 +541,11 @@ session as its store.
 - **A pyramid is one recipe.** GeoZarr does not say how levels are
   computed: `BuildPyramid` coarsens by an integer factor, dropping the cells
   left over at the edges, with nearest or average resampling.
-- **Datum shifts are not applied.** Transformations between CRSs go through
-  their geographic coordinates, as PROJ's ballpark transformations do. The
-  error is a few metres at most between WGS 84, NAD83 and ETRS89, but can
-  reach some hundred metres for older datums.
+- **Datum shifts are applied only by `Transformer`, between the datums
+  above.** Other transformations between CRSs go through their geographic
+  coordinates, as PROJ's ballpark transformations do. The error is a few
+  metres at most between WGS 84, NAD83 and ETRS89, but can reach some
+  hundred metres for older datums.
 - **Projections beyond the list above are refused** with `ErrUnsupported`,
   as are geocentric and vertical CRSs (a compound CRS's horizontal part is
   read, and the name of its vertical datum).

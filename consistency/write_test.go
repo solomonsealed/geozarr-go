@@ -696,19 +696,72 @@ func (g writeGen) dataset() (*geozarr.DatasetSpec, int) {
 	return ds, format
 }
 
+// twoDimensional generates a dataset with coordinates named after one of
+// their dimensions, but of two (as a curvilinear grid's x and y are), and
+// the format to write it in.
+func (g writeGen) twoDimensional() (*geozarr.DatasetSpec, int) {
+	format := 3
+	if g.chance(0.3) {
+		format = 2
+	}
+	sizes := map[string]uint64{"time": uint64(1 + g.pick(3)), "y": uint64(1 + g.pick(4)), "x": uint64(1 + g.pick(4))}
+	shape := func(dims []string) []uint64 {
+		s := make([]uint64, len(dims))
+		for i, d := range dims {
+			s[i] = sizes[d]
+		}
+		return s
+	}
+	ds := &geozarr.DatasetSpec{Attrs: g.attrs(2)}
+	encoding := func(kind string, ndim int) map[string]any {
+		enc := g.encoding(kind, ndim, format)
+		// These cases are about the layout: they leave out casts of
+		// floats to integers, whose results for NaN and out of range
+		// differ by architecture.
+		if dt, _ := enc["dtype"].(string); strings.HasPrefix(kind, "float") && strings.Contains(dt, "int") {
+			delete(enc, "dtype")
+			delete(enc, "_Unsigned")
+		}
+		return enc
+	}
+	coord := func(name, kind string, dims []string) {
+		v := &geozarr.VariableSpec{Name: name, Dims: dims, Data: g.values(kind, shape(dims)), Attrs: g.attrs(2), Encoding: encoding(kind, len(dims)), Coord: g.chance(0.7)}
+		ds.Variables = append(ds.Variables, v)
+	}
+	// x has both spatial dimensions; y has both, one or none.
+	coord("x", "float64", [][]string{{"y", "x"}, {"x", "y"}}[g.pick(2)])
+	switch g.pick(3) {
+	case 0:
+		coord("y", "float64", [][]string{{"y", "x"}, {"x", "y"}}[g.pick(2)])
+	case 1:
+		coord("y", "float64", []string{"y"})
+	}
+	if g.chance(0.4) {
+		coord("time", []string{"datetime64[ns]", "int64"}[g.pick(2)], []string{"time", "y"})
+	}
+	if g.chance(0.3) {
+		ds.Variables = append(ds.Variables, &geozarr.VariableSpec{Name: "lat", Dims: []string{"y", "x"}, Data: g.values("float64", shape([]string{"y", "x"})), Encoding: map[string]any{}, Coord: true})
+	}
+	for i := range 1 + g.pick(2) {
+		dims := [][]string{{"time", "y", "x"}, {"y", "x"}, {"x"}}[g.pick(3)]
+		kind := dataKinds[g.pick(len(dataKinds))]
+		ds.Variables = append(ds.Variables, &geozarr.VariableSpec{Name: fmt.Sprintf("v%d", i), Dims: dims, Data: g.values(kind, shape(dims)), Attrs: g.attrs(2), Encoding: encoding(kind, len(dims))})
+	}
+	return ds, format
+}
+
 func TestWriteDatasets(t *testing.T) {
 	o := pythonOracle(t)
 	g := writeGen{gen{newRand(seed(o, 10))}}
 	ctx := context.Background()
 	var compared, refused int
-	for i := range cases(o, 200) {
-		ds, format := g.dataset()
+	// write compares the writes of a case, reporting whether to go on.
+	write := func(g writeGen, ds *geozarr.DatasetSpec, format, i int, dir string) bool {
 		opts := &geozarr.WriteOptions{ZarrFormat: format}
 		if g.chance(0.3) {
 			b := g.chance(0.5)
 			opts.Consolidated = &b
 		}
-		dir := fmt.Sprintf("out/write/%d", i)
 		failed := t.Failed()
 		label := fmt.Sprintf("case %d (%s, %s)", i, dir, describeSpec(ds))
 		group := []string{"", "", "", "a", "a/b"}[g.pick(5)]
@@ -721,7 +774,7 @@ func TestWriteDatasets(t *testing.T) {
 		st := writeStore(o, dir+"/go")
 		goErr := geozarr.Write(ctx, st, group, ds, opts)
 		if !agree(t, label, goErr, pyErr) {
-			continue
+			return true
 		}
 		if goErr != nil {
 			refused++
@@ -729,14 +782,25 @@ func TestWriteDatasets(t *testing.T) {
 			if os.Getenv("GEOZARR_SHOW_REFUSED") != "" {
 				t.Logf("refused: %v", pyErr)
 			}
-			continue
+			return true
 		}
 		if compareStores(t, label, st, py, group) {
 			compared++
 		}
 		compareReopened(t, o, label, st, dir+"/go", group, 0, py)
 		keepFailed(t, o, dir, failed)
-		if t.Failed() && i > 20 {
+		return !t.Failed() || i <= 20
+	}
+	for i := range cases(o, 200) {
+		ds, format := g.dataset()
+		if !write(g, ds, format, i, fmt.Sprintf("out/write/%d", i)) {
+			break
+		}
+	}
+	g = writeGen{gen{newRand(seed(o, 17))}}
+	for i := range cases(o, 40) {
+		ds, format := g.twoDimensional()
+		if !write(g, ds, format, i, fmt.Sprintf("out/write2d/%d", i)) {
 			break
 		}
 	}
@@ -966,7 +1030,7 @@ func (g writeGen) georeference(ds *geozarr.DatasetSpec, n int) ([]any, error) {
 				step["crs"] = code
 			} else {
 				// A CRS from CF grid mapping parameters.
-				cg := cfGridGen{g.gen}
+				cg := cfGridGen(g)
 				var m map[string]any
 				for m == nil || m["crs_wkt"] != nil {
 					m, _ = cg.mapping()

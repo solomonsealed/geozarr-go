@@ -35,7 +35,9 @@ type VariableSpec struct {
 	// Python's None. float64, int, int64 and bool values are Python
 	// scalars; float32 and the sized integer types NumPy scalars, as
 	// NumPy's promotion rules tell them apart. Codecs are
-	// []zarr.CodecSpec, chunks []int.
+	// []zarr.CodecSpec, chunks an int or []int (ignored if not one per
+	// dimension, as xarray does). Other chunks, such as a string, are
+	// refused, where xarray ignores those of the wrong length.
 	Encoding map[string]any
 	// Coord marks a coordinate (dimension coordinates, the variables
 	// named as their dimension, are coordinates anyway).
@@ -220,7 +222,7 @@ func (v *encVar) strEncoding(key string) (string, error) {
 
 // encodeDatetime is CFDatetimeCoder.encode.
 func (v *encVar) encodeDatetime() error {
-	if (v.dates == nil || len(v.dates) == 0) && (v.col == nil || v.col.dt.kind != 'M') {
+	if len(v.dates) == 0 && (v.col == nil || v.col.dt.kind != 'M') {
 		return nil // an empty object array holds no cftime dates
 	}
 	units, err := v.strEncoding("units")

@@ -171,6 +171,67 @@ func TestConsistentWrites(t *testing.T) {
 	}
 }
 
+// A chunks encoding is an int for every dimension or a list of ints, one
+// per dimension, and a list of another length is ignored, as xarray does.
+// Any other value is refused. xarray (2026.9) turns it into a tuple and
+// ignores that tuple if its length is not the number of dimensions, so it
+// writes the cases marked "xarray writes" with its default chunks (and
+// takes True for 1).
+func TestChunkEncodings(t *testing.T) {
+	ctx := t.Context()
+	for _, format := range []int{2, 3} {
+		for _, tc := range []struct {
+			chunks any
+			want   []uint64 // nil: refused
+		}{
+			{2, []uint64{2}},
+			{[]int{2}, []uint64{2}},
+			{[]uint64{2}, []uint64{2}},
+			{[]any{int64(2)}, []uint64{2}},
+			{nil, []uint64{4}},
+			{0, []uint64{4}},
+			{[]int{}, []uint64{4}},
+			{[]int{1, 2}, []uint64{4}}, // the wrong length
+			{"b", nil},
+			{[]float64{2}, nil},
+			{2.0, nil},
+			{"bad", nil},                          // xarray writes
+			{"", nil},                             // xarray writes
+			{"auto", nil},                         // xarray writes, as for every variable but a 4-D one
+			{[]string{"a", "b"}, nil},             // xarray writes
+			{[]float64{2, 1}, nil},                // xarray writes
+			{map[string]any{"x": 2, "y": 1}, nil}, // xarray writes
+			{true, nil},                           // xarray writes chunks of 1
+		} {
+			t.Run(fmt.Sprintf("v%d/%#v", format, tc.chunks), func(t *testing.T) {
+				v := ints(t, "v", "x", 1, 2, 3, 4)
+				v.Encoding = map[string]any{"chunks": tc.chunks}
+				s := zarr.NewMemoryStore()
+				err := geo.Write(ctx, s, "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{v}}, &geo.WriteOptions{ZarrFormat: format})
+				if tc.want == nil {
+					if err == nil || !strings.Contains(err.Error(), "chunk sizes") {
+						t.Errorf("got %v, want an error about chunk sizes", err)
+					}
+					if keys := snapshot(t, s); len(keys) != 0 {
+						t.Errorf("the refused write left %v", slices.Sorted(maps.Keys(keys)))
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, err := zarr.OpenArray(ctx, s, "v", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := a.Metadata().ChunkShape; !slices.Equal(got, tc.want) {
+					t.Errorf("chunks %v, want %v", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // pyramid builds a two-level pyramid of a 4×4 band.
 func pyramid(t *testing.T) *geo.Pyramid {
 	t.Helper()
