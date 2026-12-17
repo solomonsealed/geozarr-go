@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Usage: ./scripts/check
+#
+# Runs CI's offline checks from any directory, without changing a file:
+# gofmt, go mod tidy -diff, go vet, the js/wasm and wasip1/wasm builds,
+# and the tests under the race detector, with the replay of the recorded
+# Python answers (consistency/). The live comparison with Python is not
+# part of it (see consistency/README.md).
+set -euo pipefail
+
+if (($# > 0)); then
+  echo 'usage: ./scripts/check' >&2
+  exit 2
+fi
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export GOWORK=off
+unset GEOZARR_PYTHON GEOZARR_ICECHUNK_LIVE
+
+unformatted=$(gofmt -l .)
+if [[ -n "$unformatted" ]]; then
+  printf 'Run gofmt on these files\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+
+go mod tidy -diff
+go vet ./...
+GOOS=js GOARCH=wasm go build ./...
+GOOS=wasip1 GOARCH=wasm go build ./...
+go test -race -timeout 30m ./...

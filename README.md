@@ -550,6 +550,14 @@ session as its store.
   as are geocentric and vertical CRSs (a compound CRS's horizontal part is
   read, and the name of its vertical datum).
 
+## Testing
+
+`./scripts/check` runs CI's offline checks from any directory: formatting,
+module tidiness, vet, the js/wasm and wasip1/wasm builds, and the tests
+under the race detector, which replay the recorded Python answers. It needs
+no Python and changes no files. The live comparison with Python, which CI
+runs on arm64 macOS, is described in [consistency](consistency/README.md).
+
 ## License
 
 MIT. Parts are ported from xarray, rioxarray, pandas, NumPy, cftime, PROJ,
