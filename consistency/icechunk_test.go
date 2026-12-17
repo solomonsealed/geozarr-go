@@ -123,10 +123,11 @@ var publicRepos = []struct {
 }
 
 func TestPublicIcechunk(t *testing.T) {
-	o := pythonOracle(t)
-	if !o.isLive() || os.Getenv("GEOZARR_ICECHUNK_LIVE") == "" {
+	// Not recorded, as it reads repositories that change.
+	if os.Getenv("GEOZARR_PYTHON") == "" || os.Getenv("GEOZARR_ICECHUNK_LIVE") == "" {
 		t.Skip("set GEOZARR_ICECHUNK_LIVE in a live run to compare public repositories")
 	}
+	o := pythonOracle(t)
 	ctx := context.Background()
 	for _, p := range publicRepos {
 		t.Run(p.name, func(t *testing.T) {

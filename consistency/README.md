@@ -49,7 +49,10 @@ ERA5 from WeatherBench 2, and GLAD land cover) over the network.
 Without `GEOZARR_PYTHON`, the tests replay recordings of Python's answers
 (`testdata/recordings`, 7 MB, keyed by a hash of each request) and of the
 stores Python wrote (`testdata/stores`), in a few seconds. Datasets Go writes
-are written again, in memory. Re-record after changing a test:
+are written again, in memory. A test without a recording fails, and so does
+`TestOracleVersions` if the recordings were made with versions other than
+those `requirements.txt` pins (or, live, if Python has others). Re-record
+after changing a test, or the pins:
 
 ```sh
 GEOZARR_PYTHON=.venv/bin/python go test ./consistency/ -geozarr.record
