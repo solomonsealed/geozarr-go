@@ -24,6 +24,18 @@ type CRS struct {
 	Name string
 	// Code is its authority code ("EPSG:32633"), if known.
 	Code string
+	// Datum is the name of its datum (geodetic reference frame) or datum
+	// ensemble, as PROJ names it: "World Geodetic System 1984 ensemble"
+	// for EPSG:4326, and "NAD83 (National Spatial Reference System 2011)"
+	// for NAD83(2011) whether its definition is a code, WKT2, PROJJSON or
+	// WKT1, which spells it "NAD83_National_Spatial_Reference_System_2011"
+	// (GDAL) or "D_NAD_1983_2011" (ESRI). It is empty if the definition
+	// names none (a PROJ string without +datum, say).
+	Datum string
+	// VerticalDatum is the name of the vertical datum of a compound CRS
+	// ("North American Vertical Datum 1988" for NAVD88 heights), as PROJ
+	// names it, if the definition has one.
+	VerticalDatum string
 
 	ell      ellipsoidParams
 	rf       float64 // inverse flattening as defined (0: sphere)
@@ -263,11 +275,14 @@ var namedEllipsoids = map[string][3]float64{ // a, rf, b
 	"WGS84": {6378137.0, 298.257223563, 0}, "sphere": {6370997.0, 0, 6370997.0},
 }
 
-// The datums of PROJ's datums.cpp, by their ellipsoid.
-var datumEllipsoids = map[string]string{
-	"WGS84": "WGS84", "GGRS87": "GRS80", "NAD83": "GRS80", "NAD27": "clrk66",
-	"potsdam": "bessel", "carthage": "clrk80ign", "hermannskogel": "bessel",
-	"ire65": "mod_airy", "nzgd49": "intl", "OSGB36": "airy",
+// The datums of PROJ's datums.cpp: their ellipsoid, and the name PROJ
+// gives them.
+var projDatums = map[string][2]string{
+	"WGS84": {"WGS84", "World Geodetic System 1984"}, "GGRS87": {"GRS80", "Greek Geodetic Reference System 1987"},
+	"NAD83": {"GRS80", "North American Datum 1983"}, "NAD27": {"clrk66", "North American Datum 1927"},
+	"potsdam": {"bessel", "Deutsches Hauptdreiecksnetz"}, "carthage": {"clrk80ign", "Carthage"},
+	"hermannskogel": {"bessel", "Militar-Geographische Institut"}, "ire65": {"mod_airy", "TM65"},
+	"nzgd49": {"intl", "New Zealand Geodetic Datum 1949"}, "OSGB36": {"airy", "OSGB 1936"},
 }
 
 // The linear units of PROJ's units.cpp, in metres.
@@ -393,11 +408,14 @@ func ParseProjString(s string) (*CRS, error) {
 	if proj == "" {
 		return nil, fmt.Errorf("geozarr: PROJ string without +proj: %q", s)
 	}
-	if ellps == "" && datum != "" {
-		var ok bool
-		if ellps, ok = datumEllipsoids[datum]; !ok {
-			return nil, fmt.Errorf("%w: datum %q", ErrUnsupported, datum)
+	var datumName string
+	if d, ok := projDatums[datum]; ok {
+		datumName = d[1]
+		if ellps == "" {
+			ellps = d[0]
 		}
+	} else if ellps == "" && datum != "" {
+		return nil, fmt.Errorf("%w: datum %q", ErrUnsupported, datum)
 	}
 	var ell ellipsoidParams
 	var invF float64
@@ -428,7 +446,12 @@ func ParseProjString(s string) (*CRS, error) {
 	if ra && ell.es != 0 {
 		ell, invF = sphereRA(ell), 0
 	}
-	return newCRS(proj, ell, invF, params, strs, toMeter)
+	c, err := newCRS(proj, ell, invF, params, strs, toMeter)
+	if err != nil {
+		return nil, err
+	}
+	c.Datum = datumName
+	return c, nil
 }
 
 // sphereRA is the sphere of the ellipsoid's area (PROJ's R_A).

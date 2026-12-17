@@ -191,13 +191,35 @@ func ParseWKT(s string) (*CRS, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.skip(); p.pos != len(p.s) {
+	// ESRI writes a compound CRS as its horizontal CRS, a comma and its
+	// VERTCS.
+	var vert *wktNode
+	if p.skip(); p.pos < len(p.s) && p.s[p.pos] == ',' {
+		p.pos++
+		w, err := p.value()
+		if err != nil {
+			return nil, err
+		}
+		if w.node == nil || !strings.EqualFold(w.node.key, "VERTCS") {
+			return nil, p.errorf("trailing text")
+		}
+		vert = w.node
+		p.skip()
+	}
+	if p.pos != len(p.s) {
 		return nil, p.errorf("trailing text")
 	}
 	if v.node == nil {
 		return nil, fmt.Errorf("geozarr: invalid WKT: not a CRS")
 	}
-	return crsFromWKT(v.node)
+	c, err := crsFromWKT(v.node)
+	if err != nil {
+		return nil, err
+	}
+	if vert != nil {
+		c.VerticalDatum = wktVerticalDatum(vert)
+	}
+	return c, nil
 }
 
 func crsFromWKT(n *wktNode) (*CRS, error) {
@@ -213,6 +235,11 @@ func crsFromWKT(n *wktNode) (*CRS, error) {
 		for _, c := range n.children {
 			if c.node != nil {
 				if crs, err := crsFromWKT(c.node); err == nil {
+					for _, v := range n.children {
+						if v.node != nil && crs.VerticalDatum == "" {
+							crs.VerticalDatum = wktVerticalDatum(v.node)
+						}
+					}
 					return crs, nil
 				}
 			}
@@ -289,7 +316,39 @@ func proj4Extension(n *wktNode) string {
 func named(c *CRS, n *wktNode) *CRS {
 	c.Name = n.str(0)
 	c.Code = wktCode(n)
+	if d := n.find("DATUM", "GEODETICDATUM", "TRF", "ENSEMBLE"); d != nil {
+		c.Datum = datumName(d.str(0), esriStyle(n))
+	}
 	return c
+}
+
+// esriStyle reports whether PROJ reads a CRS node as ESRI's WKT1
+// (WKTParser::guessDialect): WKT1 with a "GCS_" geographic CRS, or with
+// neither AXIS nor AUTHORITY.
+func esriStyle(n *wktNode) bool {
+	switch strings.ToUpper(n.key) {
+	case "VERTCS":
+		return true
+	case "GEOGCS", "PROJCS", "VERT_CS", "GEOCCS":
+		g := n
+		if !strings.EqualFold(n.key, "GEOGCS") {
+			g = n.node("GEOGCS")
+		}
+		return g != nil && strings.HasPrefix(strings.ToUpper(g.str(0)), "GCS_") || n.find("AXIS", "AUTHORITY") == nil
+	}
+	return false
+}
+
+// wktVerticalDatum returns the datum name of a vertical CRS node, "" for
+// other nodes.
+func wktVerticalDatum(n *wktNode) string {
+	switch strings.ToUpper(n.key) {
+	case "VERT_CS", "VERTCS", "VERTCRS", "VERTICALCRS":
+		if d := n.find("VERT_DATUM", "VDATUM", "VERTICALDATUM", "VRF", "ENSEMBLE"); d != nil {
+			return datumName(d.str(0), esriStyle(n))
+		}
+	}
+	return ""
 }
 
 func geogcsWKT1(n *wktNode) (*CRS, error) {

@@ -30,6 +30,9 @@ func CRSFromCF(attrs map[string]any) (*CRS, error) {
 	if err != nil {
 		return nil, err
 	}
+	if d, ok := attrs["horizontal_datum_name"].(string); ok && d != "undefined" && d != "unknown" {
+		c.Datum = datumName(d, false)
+	}
 	c.cf = attrs
 	return c, nil
 }
