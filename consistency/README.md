@@ -67,6 +67,10 @@ Accelerate multiplies by reciprocals. GDAL's densified bounds use fused
 multiply-adds, which decide which side of the equator a point near it
 falls on.
 
+`TestCOG` was recorded on Linux x86-64: what it compares (values as read
+and decoded, and coordinates within the tolerances above) doesn't depend
+on the platform.
+
 ## What is covered
 
 | Test | What it compares |
@@ -87,6 +91,7 @@ falls on.
 | `TestWritePyramids` | Multiscales pyramids of random datasets (floats over many magnitudes with NaN and infinities, every integer type, regular, irregular and integer coordinates, extra dimensions), `nearest` and `average`, factors 2 to 12, with random georeferencing: levels as xarray's `coarsen` computes them, the group's attributes as zarr-cm inserts them, written with `to_zarr`. |
 | `TestWriteIcechunk` | Datasets and pyramids written to new Icechunk repositories and committed, by `icechunksrc` and by `icechunk.xarray.to_icechunk`: the same nodes, chunks and values. icechunk-python also reads Go's repository, and finds what it finds in its own. |
 | `TestPublicIcechunk` | (opt-in) Public Icechunk repositories: structure, grid and clip windows. |
+| `TestCOG` | GeoTIFFs opened through `cogsrc`, against rioxarray's `open_rasterio` and rasterio: stored values (whole, and a window across tiles), attributes, coordinates, the grid mapping, the transform, bounds and resolution, the CRS at a few cell centres (from EPSG codes and user-defined GeoKeys), the values xarray's CF decoding gives, and each overview. The files, in `cogsrc/testdata`, are written by GDAL with `gen_cogs.py`; its docstring lists what each covers. |
 
 ## Where Go and Python differ on purpose
 
