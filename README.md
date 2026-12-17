@@ -418,6 +418,21 @@ match its values' shape, or two lengths for one dimension.
 `Convention.InsertAttrs` inserts a convention's properties into ordered
 attributes as zarr-cm's `insert` does, keeping its key order.
 
+For rioxarray, write georeferencing with `WriteCRS` and `WriteTransform`
+and `GeoOptions{Zarr: true}`, not with `InsertAttrs`. The two name the
+proj and spatial conventions' declarations differently: `WriteCRS` and
+`WriteTransform` as rioxarray does, `proj:` and `spatial:`, and
+`InsertAttrs` as zarr-cm (0.5) does in every revision, `proj` and
+`spatial`. rioxarray finds a convention by its name alone
+(`has_convention_declared` in
+[`rioxarray/_convention/zarr.py`](https://github.com/vylor/rioxarray/blob/0.24.0/rioxarray/_convention/zarr.py#L36-L59),
+rioxarray 0.24.0), so it passes over the second without an error:
+`rio.crs` is `None`, and `rio.transform()` comes from the coordinates, or
+is the identity without them. It also reads only the attributes of the
+object it is called on, so it finds what `WriteCRS` writes on the dataset
+(`ds.rio.crs`), not on its variables. geozarr-go finds a convention by its
+UUID or schema URL, and reads both, as GDAL (3.13) does.
+
 `BuildPyramid` builds a multiscales pyramid of a dataset:
 
 - each level coarsens the one before by a factor along the spatial
