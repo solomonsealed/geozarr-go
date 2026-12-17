@@ -539,12 +539,18 @@ def open_xr(req):
 
 def variable_description(v, values=True):
     enc = {k: x for k, x in v.encoding.items() if k in CF_ENCODING_KEYS or k == "coordinates"}
+    data = None
+    if values:
+        data = v.values
+        stored = v.encoding.get("dtype")
+        if data.ndim == 0 and data.dtype.kind in "SU" and isinstance(stored, np.dtype) and stored.kind == data.dtype.kind:
+            data = np.asarray(data, dtype=stored)  # 0-d reads drop the width, as in describe_store
     return {
         "dims": list(v.dims),
         "shape": list(v.shape),
         "attrs": json_value(dict(v.attrs)),
         "encoding": json_value(enc),
-        "values": to_wire(v.values) if values else None,
+        "values": to_wire(data) if values else None,
     }
 
 
