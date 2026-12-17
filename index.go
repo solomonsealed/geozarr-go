@@ -607,15 +607,16 @@ func (ix *Index) searchsortedMonotonic(l label, right bool) (int, bool) {
 	case ix.increasing:
 		return ix.searchsorted(l, right), true
 	case ix.decreasing:
-		// len(self) - self[::-1].searchsorted(label, other side)
-		n := 0
-		for k := range ix.n {
+		// len(self) - self[::-1].searchsorted(label, other side): the
+		// labels at or below l (below it, with right) end the index, so
+		// this is where they start.
+		return sort.Search(ix.n, func(k int) bool {
 			c := ix.cmpTotal(k, l)
-			if (!right && c <= 0) || (right && c < 0) {
-				n++
+			if right {
+				return c < 0
 			}
-		}
-		return ix.n - n, true
+			return c <= 0
+		}), true
 	}
 	return 0, false
 }
@@ -779,18 +780,17 @@ func (ix *Index) getIndexer(labels []any, method string, tolerance any) ([]int, 
 // fill is pandas' fill indexer of one label: exact matches first, then
 // for "pad" the position before searchsorted(left) and for "backfill"
 // searchsorted(right), on the reversed index for a decreasing one. -1 if
-// none.
+// none. getIndexer fills only on a unique monotonic index, where an exact
+// match can only be at searchsorted(left), and without one
+// searchsorted(right) is the same position.
 func (ix *Index) fill(l label, back bool) int {
-	for k := range ix.n {
-		if ix.equalAt(k, l) {
-			return k
-		}
-	}
-	pos, _ := ix.searchsortedMonotonic(l, back)
-	if !back {
+	pos, _ := ix.searchsortedMonotonic(l, false)
+	switch {
+	case pos < ix.n && ix.equalAt(pos, l):
+		return pos
+	case !back:
 		return pos - 1
-	}
-	if pos == ix.n {
+	case pos == ix.n:
 		return -1
 	}
 	return pos
