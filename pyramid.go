@@ -346,14 +346,18 @@ func (v *VariableSpec) coarsen(windows map[string]int, method string) (*Variable
 		step[i] = 1
 		trimmed[i] = outShape[i] * uint64(f)
 	}
-	all, err := v.Data.Float64s()
+	vals, err := v.Data.Float64s()
 	if err != nil {
 		return nil, err
 	}
-	idx := gather(shape, start, step, trimmed)
-	vals := make([]float64, len(idx))
-	for k, i := range idx {
-		vals[k] = all[i]
+	// Without trimmed cells, the values are already the ones to average.
+	if !slices.Equal(trimmed, shape) {
+		all := vals
+		idx := gather(shape, start, step, trimmed)
+		vals = make([]float64, len(idx))
+		for k, i := range idx {
+			vals[k] = all[i]
+		}
 	}
 	dt := v.Data.Values.DataType
 	var mean []float64
