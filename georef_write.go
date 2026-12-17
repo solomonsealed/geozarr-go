@@ -92,9 +92,16 @@ func (c *CRS) rioxarrayAttrs() (string, Attrs, error) {
 // names it in the grid_mapping encoding of the data variables with
 // spatial dimensions. With opts.Zarr it sets proj:wkt2 in the dataset's
 // attributes instead.
+//
+// Unlike rioxarray, it refuses a grid mapping name that would replace a
+// dimension or a variable other than a scalar coordinate or grid mapping.
 func (ds *DatasetSpec) WriteCRS(crs *CRS, opts *GeoOptions) error {
 	if opts == nil {
 		opts = &GeoOptions{}
+	}
+	dims, err := ds.dimLengths()
+	if err != nil {
+		return err
 	}
 	wkt, attrs, err := crs.rioxarrayAttrs()
 	if err != nil {
@@ -115,6 +122,9 @@ func (ds *DatasetSpec) WriteCRS(crs *CRS, opts *GeoOptions) error {
 			return err
 		}
 	}
+	if err := ds.checkGridMappingName(gm, dims); err != nil {
+		return err
+	}
 	attrs = attrs.Clone()
 	if t != nil {
 		attrs.Set("GeoTransform", gdalTransformString(*t))
@@ -131,17 +141,20 @@ func (ds *DatasetSpec) WriteCRS(crs *CRS, opts *GeoOptions) error {
 // GeoTransform (creating the variable if needed); with opts.Zarr as the
 // spatial convention's attributes of the dataset (spatial:transform,
 // spatial:dimensions, spatial:shape, spatial:bbox and
-// spatial:registration).
+// spatial:registration). It refuses grid mapping names as WriteCRS does.
 func (ds *DatasetSpec) WriteTransform(t Affine, opts *GeoOptions) error {
 	if opts == nil {
 		opts = &GeoOptions{}
+	}
+	dims, err := ds.dimLengths()
+	if err != nil {
+		return err
 	}
 	if opts.Zarr {
 		y, x, ok := ds.spatialDims(nil)
 		if !ok {
 			return fmt.Errorf("%w: x and y dimensions not found", ErrNoSpatialDims)
 		}
-		dims := ds.dimSizes()
 		h, w := dims[y], dims[x]
 		addRioDeclaration(&ds.Attrs, "spatial:")
 		ds.Attrs.Set("spatial:transform", []any{t[0], t[1], t[2], t[3], t[4], t[5]})
@@ -154,10 +167,12 @@ func (ds *DatasetSpec) WriteTransform(t Affine, opts *GeoOptions) error {
 	}
 	gm := opts.GridMapping
 	if gm == "" {
-		var err error
 		if gm, err = ds.gridMappingName(); err != nil {
 			return err
 		}
+	}
+	if err := ds.checkGridMappingName(gm, dims); err != nil {
+		return err
 	}
 	v := ds.Variable(gm)
 	if v == nil || !v.Coord {
@@ -202,6 +217,32 @@ func gdalTransformString(t Affine) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// checkGridMappingName refuses to name a grid mapping after a dimension,
+// or after a variable that WriteCRS and WriteTransform would replace with
+// one but which holds other data: any but a scalar coordinate, or a
+// scalar variable with a grid mapping's attributes. (rioxarray replaces
+// it, or for a dimension coordinate, writes GeoTransform to it.)
+func (ds *DatasetSpec) checkGridMappingName(gm string, dims map[string]uint64) error {
+	if _, isDim := dims[gm]; isDim {
+		return fmt.Errorf("geozarr: cannot name the grid mapping %q after a dimension", gm)
+	}
+	v := ds.Variable(gm)
+	if v == nil || len(v.Dims) == 0 && (v.Coord || isGridMapping(v.Attrs)) {
+		return nil
+	}
+	return fmt.Errorf("geozarr: cannot name the grid mapping %q after a variable of dimensions %v that is not a grid mapping", gm, v.Dims)
+}
+
+// isGridMapping reports whether attributes are a grid mapping's.
+func isGridMapping(attrs Attrs) bool {
+	for _, k := range []string{"grid_mapping_name", "crs_wkt", "spatial_ref", "GeoTransform"} {
+		if _, ok := attrs.Get(k); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (ds *DatasetSpec) removeVariable(name string) {

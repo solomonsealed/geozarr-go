@@ -1,0 +1,319 @@
+package geozarr_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	geo "github.com/solomonsealed/geozarr-go"
+	zarr "github.com/solomonsealed/zarr-go"
+)
+
+// coordDataset opens a dataset with the coordinate x and a variable v of
+// x holding values.
+func coordDataset(t *testing.T, x *zarr.NDArray, values ...int32) *geo.Dataset {
+	t.Helper()
+	ctx := context.Background()
+	s := zarr.NewMemoryStore()
+	spec := &geo.DatasetSpec{Variables: []*geo.VariableSpec{
+		{Name: "x", Dims: []string{"x"}, Data: &geo.Data{Values: x}},
+		ints(t, "v", "x", values...),
+	}}
+	if err := geo.Write(ctx, s, "", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := geo.Open(ctx, geo.StoreSource(s), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ds
+}
+
+// selected selects labels of x and reads v.
+func selected(ctx context.Context, ds *geo.Dataset, label any, opts *geo.SelOptions) ([]float64, error) {
+	sel, err := ds.Sel(ctx, map[string]any{"x": label}, opts)
+	if err != nil {
+		return nil, err
+	}
+	v := ds.Variable("v")
+	d, err := v.Read(ctx, v.Selectors(sel)...)
+	if err != nil {
+		return nil, err
+	}
+	return d.Values.Float64s()
+}
+
+func coord[T zarr.Scalar](t *testing.T, values ...T) *zarr.NDArray {
+	t.Helper()
+	a, err := zarr.FromSlice([]uint64{uint64(len(values))}, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// A selection and the values of v it selects (nil: a missing label).
+type selCase struct {
+	label  any
+	method string
+	tol    any
+	want   []float64
+}
+
+func checkSel(t *testing.T, ds *geo.Dataset, cases []selCase) {
+	t.Helper()
+	for _, c := range cases {
+		got, err := selected(t.Context(), ds, c.label, &geo.SelOptions{Method: c.method, Tolerance: c.tol})
+		what := fmt.Sprintf("sel %v (%T) method %q tolerance %v", c.label, c.label, c.method, c.tol)
+		switch {
+		case c.want == nil && !errors.Is(err, geo.ErrNotFound):
+			t.Errorf("%s = %v, %v; want ErrNotFound", what, got, err)
+		case c.want != nil && (err != nil || !slices.Equal(got, c.want)):
+			t.Errorf("%s = %v, %v; want %v", what, got, err, c.want)
+		}
+	}
+}
+
+// Integer labels compare exactly, beyond 2⁵³ and 2⁶³ and up to the
+// largest uint64, as pandas compares them. The expected values are
+// xarray's (2026.9, pandas 3.1), except where noted.
+func TestSelLargeIntegerLabels(t *testing.T) {
+	const (
+		p = uint64(1) << 53
+		b = uint64(1) << 63
+		m = uint64(math.MaxUint64)
+	)
+	t.Run("above 2^63", func(t *testing.T) {
+		checkSel(t, coordDataset(t, coord(t, b, b+1), 7, 8), []selCase{
+			{label: b + 1, want: []float64{8}},
+			{label: b, want: []float64{7}},
+			{label: b + 2},
+			{label: -1},
+			{label: []uint64{b + 1}, want: []float64{8}},
+			{label: []any{b + 1, b}, want: []float64{8, 7}},
+			{label: float64(b), want: []float64{7}},
+			{label: float64(b + 2048)},
+			{label: b + 2, method: "nearest", want: []float64{8}},
+			{label: 0, method: "nearest", want: []float64{7}},
+			{label: -1, method: "nearest", want: []float64{7}},
+			{label: b + 1, method: "nearest", tol: 0, want: []float64{8}},
+			{label: b + 5, method: "pad", want: []float64{8}},
+			{label: b - 5, method: "bfill", want: []float64{7}},
+			{label: geo.LabelSlice{Start: b + 1}, want: []float64{8}},
+			{label: geo.LabelSlice{Stop: b}, want: []float64{7}},
+		})
+	})
+	t.Run("largest uint64", func(t *testing.T) {
+		checkSel(t, coordDataset(t, coord(t, 0, m-1, m), 1, 2, 3), []selCase{
+			{label: m, want: []float64{3}},
+			{label: m - 1, want: []float64{2}},
+			{label: math.Ldexp(1, 64)}, // 2⁶⁴, which float64(m) rounds to
+			{label: m - 3, method: "nearest", want: []float64{2}},
+			{label: b, method: "nearest", want: []float64{2}},
+			{label: b + 2, method: "nearest", want: []float64{2}},
+			{label: m - 2, method: "nearest", tol: 1, want: []float64{2}},
+			{label: m - 3, method: "nearest", tol: 1},
+		})
+	})
+	t.Run("around 2^53", func(t *testing.T) {
+		for _, x := range []*zarr.NDArray{coord(t, p, p+1, p+2), coord(t, int64(p), int64(p+1), int64(p+2))} {
+			checkSel(t, coordDataset(t, x, 1, 2, 3), []selCase{
+				{label: p + 1, want: []float64{2}},
+				{label: int64(p + 1), want: []float64{2}},
+				{label: []uint64{p + 1}, want: []float64{2}},
+				{label: p + 1, method: "nearest", want: []float64{2}},
+				{label: float64(p + 2), want: []float64{3}},
+				{label: float64(p + 1), want: []float64{1}}, // the float is 2⁵³
+			})
+		}
+	})
+	t.Run("int64 index below 2^63", func(t *testing.T) {
+		checkSel(t, coordDataset(t, coord(t, int64(b-2), int64(b-1)), 1, 2), []selCase{
+			{label: b},
+			{label: b - 1, want: []float64{2}},
+			{label: []uint64{b}},
+			{label: float64(b)},
+			{label: b, method: "nearest", want: []float64{2}},
+			{label: b + 5, method: "nearest", want: []float64{2}},
+			{label: b + 5, method: "nearest", tol: 3},
+			{label: b + 5, method: "nearest", tol: 6, want: []float64{2}},
+			{label: b + 5, method: "pad", want: []float64{2}},
+			{label: b + 5, method: "bfill"},
+			{label: geo.LabelSlice{Stop: b}, want: []float64{1, 2}},
+		})
+	})
+	t.Run("int64 extremes", func(t *testing.T) {
+		checkSel(t, coordDataset(t, coord(t, int64(math.MinInt64), int64(math.MaxInt64)), 1, 2), []selCase{
+			{label: int64(math.MinInt64), want: []float64{1}},
+			{label: m, method: "nearest", want: []float64{2}},
+			{label: m, method: "nearest", tol: float64(b), want: []float64{2}},
+			{label: m, method: "nearest", tol: float64(b - 1<<10)},
+		})
+	})
+}
+
+// pandas computes the distances of nearest and tolerance in the index's
+// integer type, which wraps around: the nearest label to 1 in an unsigned
+// [0, 10] is 10, and to -1 in [MinInt64, MaxInt64] is MaxInt64. Go
+// measures them exactly.
+func TestSelExactDistances(t *testing.T) {
+	checkSel(t, coordDataset(t, coord(t, uint64(0), 10), 0, 10), []selCase{
+		{label: 1, method: "nearest", want: []float64{0}},
+		{label: uint64(1), method: "nearest", want: []float64{0}},
+		{label: 9, method: "nearest", want: []float64{10}},
+		{label: 11, method: "nearest", want: []float64{10}},
+		{label: 1, method: "nearest", tol: 2, want: []float64{0}},
+		{label: 1, method: "pad", tol: 2, want: []float64{0}},
+		{label: 11, method: "nearest", tol: 2, want: []float64{10}},
+	})
+	const b = uint64(1) << 63
+	checkSel(t, coordDataset(t, coord(t, uint64(0), math.MaxUint64-1, math.MaxUint64), 1, 2, 3), []selCase{
+		{label: b - 2, method: "nearest", want: []float64{1}},
+	})
+	checkSel(t, coordDataset(t, coord(t, int64(math.MinInt64), int64(math.MaxInt64)), 1, 2), []selCase{
+		{label: -1, method: "nearest", want: []float64{1}},
+		{label: 0, method: "nearest", want: []float64{2}},
+	})
+}
+
+// On an empty coordinate every label is missing, whatever the method, and
+// an empty list selects nothing, as in xarray.
+func TestSelEmptyCoordinate(t *testing.T) {
+	coords := map[string]*zarr.NDArray{
+		"int64":   coord[int64](t),
+		"uint64":  coord[uint64](t),
+		"float64": coord[float64](t),
+	}
+	var err error
+	if coords["datetime64"], err = zarr.FromValues([]uint64{0}, zarr.Datetime64("ns", 1), []int64{}); err != nil {
+		t.Fatal(err)
+	}
+	if coords["string"], err = zarr.FromValues([]uint64{0}, zarr.FixedLengthUTF32(1), []string{}); err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]any{
+		"int64": 1, "uint64": 1, "float64": 1.0, "string": "a",
+		"datetime64": time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	tols := map[string]any{"datetime64": time.Hour, "string": nil}
+	for kind, x := range coords {
+		ds := coordDataset(t, x)
+		label := labels[kind]
+		tol, ok := tols[kind]
+		if !ok {
+			tol = 1
+		}
+		var cases []selCase
+		for _, method := range []string{"", "nearest", "pad", "ffill", "backfill", "bfill"} {
+			cases = append(cases,
+				selCase{label: label, method: method},
+				selCase{label: []any{label}, method: method},
+				selCase{label: []any{}, method: method, want: []float64{}},
+			)
+			if method != "" {
+				cases = append(cases, selCase{label: label, method: method, tol: tol})
+			}
+		}
+		cases = append(cases, selCase{label: geo.LabelSlice{Start: label}, want: []float64{}})
+		t.Run(kind, func(t *testing.T) { checkSel(t, ds, cases) })
+	}
+}
+
+// Simultaneous first selections, of the same dimension and of different
+// ones, read each index once and agree (run with -race).
+func TestConcurrentFirstSelections(t *testing.T) {
+	ctx := t.Context()
+	s := zarr.NewMemoryStore()
+	spec := &geo.DatasetSpec{Variables: []*geo.VariableSpec{
+		ints(t, "x", "x", 10, 20, 30), ints(t, "y", "y", 1, 2), ints(t, "t", "t", 5),
+	}}
+	if err := geo.Write(ctx, s, "", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, dims := range [][]string{{"x"}, {"x", "y", "t"}} {
+		ds, err := geo.Open(ctx, geo.StoreSource(s), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]int64{"x": 1, "y": 0, "t": 0}
+		labels := map[string]any{"x": 20, "y": 1, "t": 5}
+		var start, wg sync.WaitGroup
+		start.Add(1)
+		indexes := make([]*geo.Index, 16)
+		for g := range indexes {
+			wg.Go(func() {
+				start.Wait()
+				d := dims[g%len(dims)]
+				sel, err := ds.Sel(ctx, map[string]any{d: labels[d]}, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if got := sel[d]; got != zarr.Index(want[d]) {
+					t.Errorf("%s: selected %v, want %d", d, got, want[d])
+				}
+				indexes[g], err = ds.Index(ctx, d)
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		start.Done()
+		wg.Wait()
+		for g, ix := range indexes {
+			if first := indexes[g%len(dims)]; ix != first {
+				t.Errorf("dimension %s has two indexes", dims[g%len(dims)])
+			}
+		}
+	}
+}
+
+// failingGets fails the reads of keys under prefix while fail is set.
+type failingGets struct {
+	*zarr.MemoryStore
+	prefix string
+	mu     sync.Mutex
+	fail   bool
+}
+
+func (s *failingGets) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	s.mu.Lock()
+	fail := s.fail && strings.HasPrefix(key, s.prefix)
+	s.mu.Unlock()
+	if fail {
+		return nil, false, context.Canceled
+	}
+	return s.MemoryStore.Get(ctx, key, r)
+}
+
+// A failed read of an index (a cancelled one, say) is not kept: the next
+// selection reads the coordinate again.
+func TestIndexReadRetried(t *testing.T) {
+	ctx := t.Context()
+	s := &failingGets{MemoryStore: zarr.NewMemoryStore(), prefix: "x/c"}
+	spec := &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "x", "x", 10, 20)}}
+	if err := geo.Write(ctx, s.MemoryStore, "", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := geo.Open(ctx, geo.StoreSource(s), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.fail = true
+	if _, err := ds.Sel(ctx, map[string]any{"x": 20}, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("failing read: %v", err)
+	}
+	s.mu.Lock()
+	s.fail = false
+	s.mu.Unlock()
+	sel, err := ds.Sel(ctx, map[string]any{"x": 20}, nil)
+	if err != nil || sel["x"] != zarr.Index(1) {
+		t.Errorf("after the failure: %v, %v", sel, err)
+	}
+}

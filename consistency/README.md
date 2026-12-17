@@ -153,6 +153,23 @@ them, and each place is commented in the tests:
   them, so readers that trust them miss what was written. Go rewrites
   their entries for the written group. The generated writes start from
   empty stores, so none reaches this.
+- **Go measures the distances of `nearest` and tolerances exactly.** pandas
+  computes them in the index's integer type, which wraps around: on an
+  unsigned index `[0, 10]` it finds 10 nearest to 1, and on a signed one
+  spanning more than half the `int64` range it can pick the farther label.
+  It also compares a list of float labels with an integer index after
+  casting the index to float64, so above 2⁵³ a float can match its
+  neighbour, or make the index look non-unique. Go compares integers and
+  floats exactly. `TestSel`'s only integer coordinate is small and signed,
+  so none reaches this; `index_test.go` covers it.
+- **Go refuses grid mapping names that would replace data.** rioxarray's
+  `write_crs` and `write_transform` replace whatever variable the name
+  names, a data variable included, with the scalar grid mapping, and
+  `write_transform` writes `GeoTransform` to a dimension coordinate of
+  that name. Go refuses names of dimensions and of variables other than
+  scalar coordinates and grid mappings. The generated datasets have no
+  variables of the generated names but scalar coordinates, so none
+  reaches this.
 
 ## Wire format
 

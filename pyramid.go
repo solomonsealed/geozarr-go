@@ -83,11 +83,14 @@ func BuildPyramid(ds *DatasetSpec, opts *PyramidOptions) (*Pyramid, error) {
 	case o.Resampling != "nearest" && o.Resampling != "average":
 		return nil, fmt.Errorf("geozarr: resampling %q is not \"nearest\" or \"average\"", o.Resampling)
 	}
+	sizes, err := ds.dimLengths()
+	if err != nil {
+		return nil, err
+	}
 	y, x, ok := ds.spatialDims(nil)
 	if !ok {
 		return nil, fmt.Errorf("%w: x and y dimensions not found", ErrNoSpatialDims)
 	}
-	sizes := ds.dimSizes()
 	dims := ds.dimNames()
 	for _, v := range ds.Variables {
 		averaged := o.Resampling == "average" || ds.isCoord(v, dims)
