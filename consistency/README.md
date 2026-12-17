@@ -55,6 +55,11 @@ are written again, in memory. Re-record after changing a test:
 GEOZARR_PYTHON=.venv/bin/python go test ./consistency/ -geozarr.record
 ```
 
+Re-recording keeps the previous answer when the JSON differs only in object
+key order or in chunk hashes that the write comparison skips. Live runs
+use a fixed Python hash seed to stabilize which validation error is reported
+for datasets with several invalid variables.
+
 The recordings replay on any platform (CI replays them on Linux x86-64): the
 tests generate the same cases everywhere, avoiding what differs by
 architecture (multiply-adds Go fuses on arm64 only, `math` functions' last

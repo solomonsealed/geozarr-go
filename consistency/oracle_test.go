@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -64,7 +65,18 @@ func pythonPath() string {
 
 func startLive() (*live, error) {
 	liveOnce.Do(func() {
-		cmd := exec.Command(pythonPath(), "-I", "oracle.py")
+		// The error xarray reports for a dataset with several invalid
+		// variables depends on Python's hash seed, so the oracle runs with
+		// a fixed one. -I would ignore PYTHONHASHSEED: the oracle runs
+		// with the rest of -I instead (-s, -P, and no other PYTHON
+		// variables).
+		cmd := exec.Command(pythonPath(), "-s", "-P", "oracle.py")
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "PYTHON") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		cmd.Env = append(cmd.Env, "PYTHONHASHSEED=0")
 		cmd.Stderr = os.Stderr
 		in, err := cmd.StdinPipe()
 		if err != nil {
@@ -166,7 +178,10 @@ func (o *oracle) path() string {
 	return filepath.Join(recordingsDir, o.name+".json.gz")
 }
 
-// save writes the answers of a recording run.
+// save writes the answers of a recording run. An answer equal as JSON to
+// the one recorded before keeps its recorded text (Python can order an
+// object's keys differently from one run to the next), so recording
+// again changes only the answers that changed.
 func (o *oracle) save() {
 	if o.t.Failed() {
 		o.t.Logf("not saving %s: the test failed", o.path())
@@ -175,8 +190,12 @@ func (o *oracle) save() {
 	if len(o.answer) == 0 {
 		return // skipped, or asked nothing
 	}
+	before := o.recorded()
 	keys := make([]string, 0, len(o.answer))
-	for k := range o.answer {
+	for k, a := range o.answer {
+		if b, ok := before[k]; ok && sameJSON(a, b) {
+			o.answer[k] = b
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
@@ -203,6 +222,78 @@ func (o *oracle) save() {
 	if err := os.WriteFile(o.path(), gz.Bytes(), 0o644); err != nil {
 		o.t.Error(err)
 	}
+}
+
+// recorded returns the answers of the test's recording, as their text is
+// there (save writes one per line), or nil if it has none.
+func (o *oracle) recorded() map[string]json.RawMessage {
+	f, err := os.Open(o.path())
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil
+	}
+	b, err := io.ReadAll(zr)
+	if err != nil {
+		return nil
+	}
+	out := map[string]json.RawMessage{}
+	body := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(string(b)), "{"), "}")
+	for line := range strings.SplitSeq(body, ",\n") {
+		k, a, ok := strings.Cut(line, ":")
+		var key string
+		if !ok || json.Unmarshal([]byte(k), &key) != nil || !json.Valid(pythonTokens([]byte(a))) {
+			// Some recordings were written as ordinary JSON instead of one
+			// answer per line. Read those through the replay decoder.
+			var fallback map[string]json.RawMessage
+			if err := decodeResponse(b, &fallback); err != nil {
+				return nil
+			}
+			return fallback
+		}
+		out[key] = json.RawMessage(a)
+	}
+	return out
+}
+
+// sameJSON compares recorded answers. The order of JSON object keys and
+// hashes which compareStores skips do not change an answer.
+func sameJSON(a, b []byte) bool {
+	old, err := recordingValue(a)
+	if err != nil {
+		return false
+	}
+	next, err := recordingValue(b)
+	return err == nil && reflect.DeepEqual(old, next)
+}
+
+func recordingValue(data []byte) (map[string]any, error) {
+	var answer map[string]any
+	if err := decodeResponse(data, &answer); err != nil {
+		return nil, err
+	}
+	ok, _ := answer["ok"].(map[string]any)
+	chunks, _ := ok["chunks"].(map[string]any)
+	metadata, _ := ok["docs"].(map[string]any)
+	if len(chunks) == 0 || len(metadata) == 0 {
+		return answer, nil
+	}
+	docs := make(map[string]string, len(metadata))
+	for key, value := range metadata {
+		if document, ok := value.(string); ok {
+			docs[key] = document
+		}
+	}
+	for key := range chunks {
+		if !deterministicCodecs(arrayDoc(docs, key)) {
+			// Keep the chunk key. Only the hash is unasserted.
+			chunks[key] = ""
+		}
+	}
+	return answer, nil
 }
 
 // call runs one operation; result receives the "ok" value. A Python
