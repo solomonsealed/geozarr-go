@@ -66,6 +66,9 @@ Re-recording keeps the previous answer when the JSON differs only in object
 key order or in chunk hashes that the write comparison skips. Live runs
 use a fixed Python hash seed to stabilize which validation error is reported
 for datasets with several invalid variables.
+Icechunk fixtures reuse the previous archive if the repository format and
+stored Zarr keys have the same contents. A fresh recording still opens and
+compares the new repository.
 
 The recordings replay on any platform (CI replays them on Linux x86-64): the
 tests generate the same cases everywhere, avoiding what differs by
