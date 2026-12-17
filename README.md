@@ -357,6 +357,13 @@ PROJJSON, or WKT1 spelling it "NAD83_National_Spatial_Reference_System_2011"
 (GDAL) or "D_NAD_1983_2011" (ESRI). `CRS.VerticalDatum` is a compound CRS's
 vertical datum ("North American Vertical Datum 1988").
 
+`VerticalShift` shifts heights with geoid grids, as PROJ's `vgridshift`
+does: from NAVD88 to NAD83(2011) ellipsoidal heights with GEOID18, or from
+WGS 84 ellipsoidal heights to EGM2008 with its inverse, say. Grids are not
+bundled: `ReadGTX` reads PROJ's and VDatum's GTX files, and
+`ReadVerticalGrid` a dataset's variable (all of it, or the nodes around an
+area), such as a grid in a Zarr store.
+
 Projections, ported from PROJ 9.8:
 
 - transverse Mercator (Poder/Engsager) and UTM;
