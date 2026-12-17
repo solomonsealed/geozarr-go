@@ -2,6 +2,7 @@ package icechunksrc
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -109,6 +110,97 @@ func TestStoreListsChunkPrefixes(t *testing.T) {
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("List(%q) = %q, %v; want %q", prefix, got, err, want)
 		}
+	}
+}
+
+// Store reads byte ranges of a value (suffixes included, and ranges past
+// its end refused), deletes keys and prefixes, and refuses changes to a
+// read-only session.
+func TestStoreRangesAndDeletes(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := icezarr.CreateArray(ctx, w, "/b02", zarr.ArraySpec{Shape: []uint64{2, 4}, ChunkShape: []uint64{1, 2}, DataType: "uint16"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd, _ := zarr.FromSlice([]uint64{2, 4}, []uint16{1, 2, 3, 4, 5, 6, 7, 8})
+	if err := a.Write(ctx, []uint64{0, 0}, nd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Commit(ctx, "b02", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"b02/zarr.json", "b02/c/0/1"} {
+		full, ok, err := Store(r).Get(ctx, key, zarr.ByteRange{})
+		if err != nil || !ok || len(full) < 4 {
+			t.Fatalf("Get(%q) = %d bytes, %v, %v", key, len(full), ok, err)
+		}
+		n := int64(len(full))
+		for _, c := range []struct {
+			r    zarr.ByteRange
+			want []byte
+		}{
+			{zarr.ByteRange{Offset: 1, Length: 2}, full[1:3]},
+			{zarr.ByteRange{Offset: 2}, full[2:]},
+			{zarr.ByteRange{Offset: -3}, full[n-3:]},
+			{zarr.ByteRange{Offset: -n}, full},
+			{zarr.ByteRange{Offset: n}, []byte{}},
+		} {
+			got, ok, err := Store(r).Get(ctx, key, c.r)
+			if err != nil || !ok || !slices.Equal(got, c.want) {
+				t.Errorf("Get(%q, %v) = %q, %v, %v; want %q", key, c.r, got, ok, err, c.want)
+			}
+		}
+		for _, past := range []zarr.ByteRange{{Offset: n + 1}, {Offset: n - 1, Length: 2}, {Offset: -n - 1}} {
+			if got, _, err := Store(r).Get(ctx, key, past); err == nil {
+				t.Errorf("Get(%q, %v) of a %d-byte value = %q, no error", key, past, n, got)
+			}
+		}
+	}
+
+	for op, err := range map[string]error{
+		"Set":       Store(r).Set(ctx, "b02/c/0/0", []byte{0}),
+		"Delete":    Store(r).Delete(ctx, "b02/c/0/0"),
+		"DeleteDir": Store(r).DeleteDir(ctx, "b02"),
+	} {
+		if !errors.Is(err, zarr.ErrReadOnly) {
+			t.Errorf("%s on a read-only session: %v, want zarr.ErrReadOnly", op, err)
+		}
+	}
+	if keys, err := Store(r).List(ctx, "b02/"); err != nil || len(keys) != 5 {
+		t.Errorf("after the refused changes, b02 holds %q, %v", keys, err)
+	}
+
+	w, err = repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Store(w).Delete(ctx, "b02/c/0/0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := Store(w).Get(ctx, "b02/c/0/0", zarr.ByteRange{}); ok || err != nil {
+		t.Errorf("deleted chunk: found %v, %v", ok, err)
+	}
+	if keys, err := Store(w).List(ctx, "b02/c/"); err != nil || !slices.Equal(keys, []string{"b02/c/0/1", "b02/c/1/0", "b02/c/1/1"}) {
+		t.Errorf("after deleting a chunk: %q, %v", keys, err)
+	}
+	if err := Store(w).DeleteDir(ctx, "b02"); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := Store(w).List(ctx, ""); err != nil || !slices.Equal(keys, []string{"zarr.json"}) {
+		t.Errorf("after deleting b02: %q, %v", keys, err)
 	}
 }
 
