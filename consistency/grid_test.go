@@ -69,6 +69,8 @@ func errorClass(err error) string {
 		return "MissingSpatialDimensionError"
 	case errors.Is(err, geozarr.ErrNoCoordinates):
 		return "DimensionMissingCoordinateError"
+	case errors.Is(err, geozarr.ErrCoordinateDimensions):
+		return "CoordinateDimensionError"
 	case errors.Is(err, geozarr.ErrOneDimensional):
 		return "OneDimensionalRaster"
 	case errors.Is(err, geozarr.ErrNoDataInBounds):
@@ -84,8 +86,8 @@ func errorClass(err error) string {
 }
 
 var knownClasses = map[string]bool{
-	"MissingSpatialDimensionError": true, "DimensionMissingCoordinateError": true, "OneDimensionalRaster": true,
-	"NoDataInBounds": true, "WindowError": true, "MissingCRS": true, "RioXarrayError": true,
+	"MissingSpatialDimensionError": true, "DimensionMissingCoordinateError": true, "CoordinateDimensionError": true,
+	"OneDimensionalRaster": true, "NoDataInBounds": true, "WindowError": true, "MissingCRS": true, "RioXarrayError": true,
 }
 
 // sameOutcome compares a Go error with a Python attempt's error class.
@@ -466,6 +468,44 @@ func (g gridGen) dataset() *gridCase {
 	return c
 }
 
+// twoDimensional gives a case x or y coordinates (or both) of both
+// spatial dimensions, in either order, as a curvilinear grid has. It
+// reports whether the case has a coordinate to change.
+func (g gridGen) twoDimensional(c *gridCase) bool {
+	data := c.arrays[len(c.arrays)-1]
+	n := len(data.dims)
+	dims, shape := data.dims[n-2:], data.shape[n-2:]
+	var coords []int
+	for i, a := range c.arrays {
+		if len(a.dims) == 1 && a.dims[0] == a.name {
+			coords = append(coords, i)
+		}
+	}
+	if len(coords) == 0 {
+		return false
+	}
+	if len(coords) == 2 && g.chance(0.5) {
+		coords = coords[g.pick(2):][:1]
+	}
+	for _, i := range coords {
+		a := &c.arrays[i]
+		d2, s2 := slices.Clone(dims), slices.Clone(shape)
+		if g.chance(0.3) {
+			d2[0], d2[1], s2[0], s2[1] = d2[1], d2[0], s2[1], s2[0]
+		}
+		along := slices.Index(d2, a.name)
+		values := make([]float64, 0, s2[0]*s2[1])
+		for r := range s2[0] {
+			for k := range s2[1] {
+				j := []uint64{r, k}[along]
+				values = append(values, a.values[j]+float64(float64([]uint64{r, k}[1-along])*0.01))
+			}
+		}
+		a.dims, a.shape, a.values = d2, s2, values
+	}
+	return true
+}
+
 func newRand(seed int64) *rand.Rand { return rand.New(rand.NewSource(seed)) }
 
 // The generators must make the same cases on every architecture, as the
@@ -542,9 +582,8 @@ func TestGrids(t *testing.T) {
 	g := gridGen{cfGridGen{gen{newRand(seed(o, 7))}}}
 	ctx := context.Background()
 	var compared, clips, ambiguous int
-	for i := range cases(o, 400) {
-		c := g.dataset()
-		path := fmt.Sprintf("out/grid/%d", i)
+	// compare compares a case, reporting whether to go on.
+	compare := func(g gridGen, c *gridCase, i int, path string) bool {
 		failed := t.Failed()
 		defer keepFailed(t, o, path, failed)
 		store := gridStore(t, o, c, path)
@@ -560,12 +599,12 @@ func TestGrids(t *testing.T) {
 		grid, err := ds.Grid(ctx, "data")
 		if err != nil {
 			t.Errorf("%s: %v (Python dims %s %s)", label, err, py.Dims.OK, py.Dims.Error)
-			continue
+			return true
 		}
 		n, ok := compareGrid(t, o, g.r, label, grid, py, c.region)
 		compared += n
 		if !ok {
-			continue
+			return true
 		}
 		// Clipping.
 		for range 4 {
@@ -573,7 +612,22 @@ func TestGrids(t *testing.T) {
 			clips += n
 			ambiguous += amb
 		}
-		if t.Failed() && i > 30 {
+		return !t.Failed() || i <= 30
+	}
+	for i := range cases(o, 400) {
+		if !compare(g, g.dataset(), i, fmt.Sprintf("out/grid/%d", i)) {
+			break
+		}
+	}
+	// Curvilinear grids: rioxarray finds their spatial dimensions and
+	// size, but no transform, resolution or bounds from their coordinates.
+	g = gridGen{cfGridGen{gen{newRand(seed(o, 16))}}}
+	for i := range cases(o, 60) {
+		c := g.dataset()
+		for !g.twoDimensional(c) {
+			c = g.dataset()
+		}
+		if !compare(g, c, i, fmt.Sprintf("out/grid2d/%d", i)) {
 			break
 		}
 	}

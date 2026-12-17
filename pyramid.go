@@ -628,10 +628,15 @@ func (ds *DatasetSpec) grid() *Grid {
 		g.Width, g.Height = int(sizes[x]), int(sizes[y])
 	}
 	g.Stored, g.storedErr = ds.storedTransform()
-	cx, cy := ds.coordVar(x), ds.coordVar(y)
+	// A variable named after a dimension is a coordinate, of any
+	// dimensions.
+	cx, cy := ds.Variable(x), ds.Variable(y)
 	if ok && cx != nil && cy != nil {
 		g.coords = true
-		g.x0, g.x1, g.coordErr = cx.ends()
+		g.coordErr = oneDimensional(x, len(cx.Dims), y, len(cy.Dims))
+		if g.coordErr == nil {
+			g.x0, g.x1, g.coordErr = cx.ends()
+		}
 		if g.coordErr == nil {
 			g.y0, g.y1, g.coordErr = cy.ends()
 		}

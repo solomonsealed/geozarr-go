@@ -255,8 +255,9 @@ if _, err := w.Commit(ctx, "Sentinel-2 B02", nil); err != nil {
 - Zarr v3 dimensions come from `dimension_names`, and Zarr v2 dimensions from
   `_ARRAY_DIMENSIONS`.
 - Consolidated metadata is used when present.
-- Coordinates are dimension coordinates and the variables `coordinates`
-  attributes name.
+- Coordinates are the variables named after one of their dimensions, and
+  the variables `coordinates` attributes name. Only 1-D ones are indexes:
+  a curvilinear grid's `x(y, x)` is a coordinate, and `Sel` refuses `x`.
 - NCZarr's hidden attributes are dropped.
 - Dimension sizes that conflict, or arrays without dimension names, are
   refused as xarray refuses them.
@@ -355,9 +356,11 @@ GeoZarr's rules apply on top: arrays inherit their group's proj and spatial
 properties, every revision's declarations count, and node-registered
 transforms locate cell centres.
 
-`Resolution`, `Bounds` and `Transform` follow rioxarray. `ClipBox` selects
-the window `clip_box` selects, including `auto_expand` and boxes in another
-CRS. `RowCol` finds the cell containing a point, as rasterio does.
+`Resolution`, `Bounds` and `Transform` follow rioxarray, and like it fail
+with `ErrCoordinateDimensions` when the X or Y coordinate has two
+dimensions. `ClipBox` selects the window `clip_box` selects, including
+`auto_expand` and boxes in another CRS. `RowCol` finds the cell containing a
+point, as rasterio does.
 
 ### Multiscales
 

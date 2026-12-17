@@ -116,8 +116,13 @@ func (ds *Dataset) loadIndex(ctx context.Context, dim string, ld *indexLoad) (ix
 // readIndex reads the index of dimension dim.
 func (ds *Dataset) readIndex(ctx context.Context, dim string) (*Index, error) {
 	v := ds.Variables[dim]
-	if v == nil || len(v.Dims) != 1 || v.Dims[0] != dim {
+	switch {
+	case v == nil:
 		return nil, fmt.Errorf("geozarr: no index for dimension %q (it has no coordinate)", dim)
+	case len(v.Dims) != 1 || v.Dims[0] != dim:
+		// As xarray, which makes no index of a coordinate of several
+		// dimensions.
+		return nil, fmt.Errorf("geozarr: no index for dimension %q (its coordinate has dimensions %v)", dim, v.Dims)
 	}
 	d, err := v.Read(ctx)
 	if err != nil {
