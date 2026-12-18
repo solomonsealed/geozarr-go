@@ -698,6 +698,16 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 		}
 		return wv, nil
 	}
+	if w.mode == "a" || w.mode == "a-" {
+		// A node that is not one of the group's variables, such as a
+		// subgroup: creating the array would fail, after the group's
+		// attributes and the variables before it were written.
+		if _, err := zarr.Open(ctx, w.store, wv.path, nil); err == nil {
+			return nil, fmt.Errorf("%w: %q", zarr.ErrExists, wv.path)
+		} else if !errors.Is(err, zarr.ErrNotFound) {
+			return nil, err
+		}
+	}
 	if wv.spec, err = w.arraySpec(ev, nd, fill); err != nil {
 		return nil, err
 	}
