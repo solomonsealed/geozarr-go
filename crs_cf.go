@@ -196,7 +196,7 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 		}
 	case "lambert_cylindrical_equal_area":
 		if _, ok := attrs["scale_factor_at_projection_origin"]; ok {
-			return nil, fmt.Errorf("%w: lambert_cylindrical_equal_area with scale_factor_at_projection_origin", ErrUnsupported)
+			return nil, fmt.Errorf("%w: lambert_cylindrical_equal_area with scale_factor_at_projection_origin", errUnsupported)
 		}
 		code = 9835
 		errs = append(errs, add(8823, "", "standard_parallel", 0, false), add(8802, "", "longitude_of_central_meridian", 0, false), falseOrigin(8806, 8807))
@@ -228,7 +228,7 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 		code = 9807
 		errs = append(errs, add(8801, "", "latitude_of_projection_origin", 0, false), add(8802, "", "longitude_of_central_meridian", 0, false), add(8805, "", "scale_factor_at_central_meridian", 1, false), falseOrigin(8806, 8807))
 	default:
-		return nil, fmt.Errorf("%w: CF grid mapping %q", ErrUnsupported, gm)
+		return nil, fmt.Errorf("%w: CF grid mapping %q", errUnsupported, gm)
 	}
 	for _, err := range errs {
 		if err != nil {
@@ -379,7 +379,7 @@ func cfEllipsoid(attrs map[string]any) (map[string]any, error) {
 		if key, ok := cfEllipsoids[normName(n)]; ok {
 			return namedEllipsoid(key), nil
 		}
-		return nil, fmt.Errorf("%w: reference_ellipsoid_name %q", ErrUnsupported, n)
+		return nil, fmt.Errorf("%w: reference_ellipsoid_name %q", errUnsupported, n)
 	}
 	return namedEllipsoid("WGS84"), nil
 }
@@ -415,7 +415,7 @@ func cfPrimeMeridian(attrs map[string]any) (map[string]any, error) {
 		return map[string]any{"name": name, "longitude": lon}, nil
 	}
 	if name != "" && name != "undefined" && name != "unknown" && normName(name) != "greenwich" {
-		return nil, fmt.Errorf("%w: prime meridian %q", ErrUnsupported, name)
+		return nil, fmt.Errorf("%w: prime meridian %q", errUnsupported, name)
 	}
 	return nil, nil
 }

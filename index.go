@@ -138,7 +138,7 @@ func (ds *Dataset) readIndex(ctx context.Context, dim string) (*Index, error) {
 // fixed length.
 func NewIndex(dim string, d *Data) (*Index, error) {
 	if d.Values == nil {
-		return nil, fmt.Errorf("%w: indexing cftime dates", ErrUnsupported)
+		return nil, fmt.Errorf("%w: indexing cftime dates", errUnsupported)
 	}
 	ix := &Index{Dim: dim, n: d.Len()}
 	t := dtypeOf(d.Values.DataType)
@@ -191,11 +191,11 @@ func NewIndex(dim string, d *Data) (*Index, error) {
 		}
 		s, ok := v.([]string)
 		if !ok {
-			return nil, fmt.Errorf("%w: indexing %s values", ErrUnsupported, t)
+			return nil, fmt.Errorf("%w: indexing %s values", errUnsupported, t)
 		}
 		ix.kind, ix.s = 'U', s
 	default:
-		return nil, fmt.Errorf("%w: indexing %s values", ErrUnsupported, t)
+		return nil, fmt.Errorf("%w: indexing %s values", errUnsupported, t)
 	}
 	ix.increasing, ix.decreasing, ix.unique = true, true, true
 	seen := map[any]bool{}
@@ -223,7 +223,7 @@ func NewIndex(dim string, d *Data) (*Index, error) {
 func datetimeNanos(nd *zarr.NDArray, counts []int64) ([]int64, error) {
 	times, err := nd.Times()
 	if err != nil {
-		return nil, fmt.Errorf("%w: indexing %s values: %w", ErrUnsupported, NumPyType(nd.DataType), err)
+		return nil, fmt.Errorf("%w: indexing %s values: %w", errUnsupported, NumPyType(nd.DataType), err)
 	}
 	ns := make([]int64, len(counts))
 	for k, v := range counts {
@@ -233,7 +233,7 @@ func datetimeNanos(nd *zarr.NDArray, counts []int64) ([]int64, error) {
 		}
 		n, ok := timeToNanos(times[k])
 		if !ok {
-			return nil, fmt.Errorf("%w: indexing %s value %s, beyond datetime64[ns]", ErrUnsupported, NumPyType(nd.DataType), times[k].Format(time.RFC3339))
+			return nil, fmt.Errorf("%w: indexing %s value %s, beyond datetime64[ns]", errUnsupported, NumPyType(nd.DataType), times[k].Format(time.RFC3339))
 		}
 		ns[k] = n
 	}
@@ -271,7 +271,7 @@ func timedeltaNanos(dt zarr.DataType, counts []int64) ([]int64, error) {
 	case "as":
 		den = 1e9
 	default:
-		return nil, fmt.Errorf("%w: indexing %s values: years, months and the generic unit have no fixed length", ErrUnsupported, NumPyType(dt))
+		return nil, fmt.Errorf("%w: indexing %s values: years, months and the generic unit have no fixed length", errUnsupported, NumPyType(dt))
 	}
 	// A count is step/den nanoseconds; a step beyond uint64 leaves only 0
 	// in range.
@@ -284,7 +284,7 @@ func timedeltaNanos(dt zarr.DataType, counts []int64) ([]int64, error) {
 		}
 		n, ok := scaleCount(v, step, den)
 		if !ok || over != 0 && v != 0 {
-			return nil, fmt.Errorf("%w: indexing %s value %d, beyond timedelta64[ns]", ErrUnsupported, NumPyType(dt), v)
+			return nil, fmt.Errorf("%w: indexing %s value %d, beyond timedelta64[ns]", errUnsupported, NumPyType(dt), v)
 		}
 		ns[k] = n
 	}

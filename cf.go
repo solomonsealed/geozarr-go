@@ -122,7 +122,7 @@ func (d *Decoder) plan() error {
 		}
 		vals, err := ravel(v)
 		if err != nil {
-			return fmt.Errorf("%w: %s %v: %v", ErrUnsupported, key, v, err)
+			return fmt.Errorf("%w: %s %v: %v", errUnsupported, key, v, err)
 		}
 		var kfill []scalar
 		for _, s := range vals {
@@ -223,13 +223,13 @@ func (d *Decoder) plan() error {
 			d.encoding[k] = v
 			if l, ok := v.([]any); ok {
 				if len(l) != 1 {
-					return fmt.Errorf("%w: %s %v", ErrUnsupported, k, v)
+					return fmt.Errorf("%w: %s %v", errUnsupported, k, v)
 				}
 				v = l[0]
 			}
 			s, err := pyScalarOf(v)
 			if err != nil || !(s.i != nil || s.dt.kind == 'f') {
-				return fmt.Errorf("%w: %s %v", ErrUnsupported, k, v)
+				return fmt.Errorf("%w: %s %v", errUnsupported, k, v)
 			}
 			if k == "scale_factor" {
 				d.scale = &s
@@ -247,7 +247,7 @@ func (d *Decoder) plan() error {
 			}
 		}
 		if t.kind != 'f' && t.kind != 'i' {
-			return fmt.Errorf("%w: scaling %s values", ErrUnsupported, t)
+			return fmt.Errorf("%w: scaling %s values", errUnsupported, t)
 		}
 		d.scaled, d.scaleType, cur = true, t, t
 	}
@@ -277,7 +277,7 @@ func (d *Decoder) plan() error {
 				d.encoding["calendar"] = c
 				s, ok := c.(string)
 				if !ok {
-					return fmt.Errorf("%w: calendar %v", ErrUnsupported, c)
+					return fmt.Errorf("%w: calendar %v", errUnsupported, c)
 				}
 				d.timeCalendar = &s
 			}
@@ -296,7 +296,7 @@ func (d *Decoder) plan() error {
 	}
 	d.out = cur
 	if objects && (d.scaled || d.decodeDelta || d.decodeTime || !d.boolean) {
-		return fmt.Errorf("%w: masking bool values gives Python objects", ErrUnsupported)
+		return fmt.Errorf("%w: masking bool values gives Python objects", errUnsupported)
 	}
 	return nil
 }
@@ -366,7 +366,7 @@ func scalarRat(s scalar) (*big.Rat, bool) {
 func removeFill(fills []scalar, raw any) ([]scalar, error) {
 	vals, err := ravel(raw)
 	if err != nil || len(vals) != 1 {
-		return nil, fmt.Errorf("%w: _Unsigned with _FillValue %v", ErrUnsupported, raw)
+		return nil, fmt.Errorf("%w: _Unsigned with _FillValue %v", errUnsupported, raw)
 	}
 	for i, f := range fills {
 		if fillEqual(f, vals[0]) {
@@ -408,7 +408,7 @@ func intInType(raw any, t dtype) (int64, error) {
 		case s.v.dt.kind == 'f':
 			return wrapInt(castInt64(s.v.f), t.size), nil
 		}
-		return 0, fmt.Errorf("%w: fill value %v", ErrUnsupported, s.v)
+		return 0, fmt.Errorf("%w: fill value %v", errUnsupported, s.v)
 	}
 	ps, err := pyScalarOf(raw)
 	if err == nil && ps.dt.kind == 'f' {
@@ -419,7 +419,7 @@ func intInType(raw any, t dtype) (int64, error) {
 		ps.i, _ = new(big.Float).SetFloat64(math.Trunc(ps.f)).Int(nil)
 	}
 	if err != nil || ps.i == nil {
-		return 0, fmt.Errorf("%w: fill value %v", ErrUnsupported, raw)
+		return 0, fmt.Errorf("%w: fill value %v", errUnsupported, raw)
 	}
 	lo := new(big.Int).Lsh(big.NewInt(-1), uint(8*t.size-1))
 	hi := new(big.Int).Sub(new(big.Int).Neg(lo), big.NewInt(1))
@@ -447,7 +447,7 @@ func maybePromote(t dtype) (dtype, error) {
 		// into values Go represents (see plan).
 		return dtObject, nil
 	}
-	return dtObject, fmt.Errorf("%w: masking %s values gives Python objects", ErrUnsupported, t)
+	return dtObject, fmt.Errorf("%w: masking %s values gives Python objects", errUnsupported, t)
 }
 
 // chooseFloatType is xarray's _choose_float_dtype: the float type that
@@ -466,7 +466,7 @@ func chooseFloatType(t dtype, m map[string]any) (dtype, error) {
 			if _, ok := v.(bool); ok {
 				return dtBool, nil
 			}
-			return dtype{}, fmt.Errorf("%w: scale_factor or add_offset %v", ErrUnsupported, v)
+			return dtype{}, fmt.Errorf("%w: scale_factor or add_offset %v", errUnsupported, v)
 		}
 		var st, ot dtype
 		var err error
@@ -504,7 +504,7 @@ func chooseFloatType(t dtype, m map[string]any) (dtype, error) {
 func timeUnitOfDtype(s string) (string, error) {
 	unit, ok := strings.CutPrefix(s, "timedelta64[")
 	if !ok || !strings.HasSuffix(unit, "]") {
-		return "", fmt.Errorf("%w: timedelta dtype %q", ErrUnsupported, s)
+		return "", fmt.Errorf("%w: timedelta dtype %q", errUnsupported, s)
 	}
 	unit = strings.TrimSuffix(unit, "]")
 	order := []string{"Y", "M", "W", "D", "h", "m", "s", "ms", "us", "ns", "ps", "fs", "as"}
@@ -519,7 +519,7 @@ func timeUnitOfDtype(s string) (string, error) {
 			return unit, nil
 		}
 	}
-	return "", fmt.Errorf("%w: timedelta dtype %q", ErrUnsupported, s)
+	return "", fmt.Errorf("%w: timedelta dtype %q", errUnsupported, s)
 }
 
 // Data holds decoded values.
@@ -647,7 +647,7 @@ func (d *Decoder) Decode(raw *zarr.NDArray) (*Data, error) {
 	}
 	if d.boolean {
 		if dates != nil {
-			return nil, fmt.Errorf("decoding %q: %w: dates as booleans", d.name, ErrUnsupported)
+			return nil, fmt.Errorf("decoding %q: %w: dates as booleans", d.name, errUnsupported)
 		}
 		if c, err = c.astype(dtBool); err != nil {
 			return nil, err

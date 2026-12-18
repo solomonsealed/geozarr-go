@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	geodesy "github.com/solomonsealed/geodesy-go"
 	geo "github.com/solomonsealed/geozarr-go"
 )
 
@@ -213,5 +214,19 @@ func TestGeodesyAliases(t *testing.T) {
 	}
 	if c.Builtin() != "EPSG:32633" {
 		t.Errorf("Builtin() = %q", c.Builtin())
+	}
+}
+
+func TestOwnedErrorPrefixes(t *testing.T) {
+	_, err := geo.NewIndex("time", &geo.Data{})
+	if !errors.Is(err, geo.ErrUnsupported) || !errors.Is(err, geodesy.ErrUnsupported) || err.Error() != "geozarr: unsupported: indexing cftime dates" {
+		t.Errorf("GeoZarr's unsupported index: %v", err)
+	}
+	// Parsing uses the geodesy implementation. Preserve its error and identity.
+	const def = "+proj=nonesuch"
+	_, dependencyErr := geodesy.ParseProjString(def)
+	_, err = geo.ParseProjString(def)
+	if !errors.Is(err, geo.ErrUnsupported) || !errors.Is(err, geodesy.ErrUnsupported) || err.Error() != dependencyErr.Error() || !strings.HasPrefix(err.Error(), "geodesy:") {
+		t.Errorf("dependency error: %v, want %v", err, dependencyErr)
 	}
 }

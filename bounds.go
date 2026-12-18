@@ -85,7 +85,7 @@ func TransformBounds(from, to *CRS, xmin, ymin, xmax, ymax float64, densifyPts i
 		}
 	}
 	if !transformed {
-		return 0, 0, 0, 0, fmt.Errorf("%w: no point of the bounds transforms", ErrOutsideDomain)
+		return 0, 0, 0, 0, fmt.Errorf("%w: no point of the bounds transforms", errOutsideDomain)
 	}
 
 	var oxmin, oymin, oxmax, oymax float64
@@ -103,7 +103,7 @@ func TransformBounds(from, to *CRS, xmin, ymin, xmax, ymax float64, densifyPts i
 		oymin, oymax = simpleMin(ys, ok), simpleMax(ys, ok)
 	}
 	if math.IsInf(oxmin, 1) || math.IsInf(oymin, 1) || math.IsInf(oxmax, 1) || math.IsInf(oymax, 1) {
-		return 0, 0, 0, 0, fmt.Errorf("%w: bounds do not transform", ErrOutsideDomain)
+		return 0, 0, 0, 0, fmt.Errorf("%w: bounds do not transform", errOutsideDomain)
 	}
 	return oxmin, oymin, oxmax, oymax, nil
 }

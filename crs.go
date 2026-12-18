@@ -2,6 +2,7 @@ package geozarr
 
 import (
 	geodesy "github.com/solomonsealed/geodesy-go"
+	"github.com/solomonsealed/geozarr-go/internal/geoerr"
 )
 
 // The CRS, projection and datum code is geodesy-go's
@@ -33,13 +34,19 @@ type Helmert = geodesy.Helmert
 // ErrUnsupported is wrapped by errors for what this package or geodesy-go
 // does not implement: values xarray would decode to Python objects other
 // than dates, encodings, projections, datums and datum shifts. It is
-// geodesy-go's, so errors.Is holds with either package's.
+// geodesy-go's, so errors.Is holds with either package's. Diagnostics created
+// here retain the geozarr prefix.
 var ErrUnsupported = geodesy.ErrUnsupported
 
 // ErrOutsideDomain is wrapped by errors for coordinates a projection
 // cannot transform, and for points a vertical grid does not cover. It is
 // geodesy-go's.
 var ErrOutsideDomain = geodesy.ErrOutsideDomain
+
+var (
+	errUnsupported   = geoerr.Unsupported
+	errOutsideDomain = geoerr.OutsideDomain
+)
 
 // ErrInvalidProjection is wrapped by the errors of a CRS whose projection
 // parameters PROJ would not project with (UTM on a sphere, say): as with

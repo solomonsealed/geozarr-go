@@ -550,7 +550,7 @@ func (w *writer) encodeExisting(v *VariableSpec) (*encVar, error) {
 		return nil, fmt.Errorf("geozarr: mismatched dtypes for variable %s between Zarr store on disk and dataset to append: store has dtype %s but dataset to append has dtype %s", v.Name, ot, nt)
 	}
 	if !slices.Equal(v.Dims, old.Dims) {
-		return nil, fmt.Errorf("%w: variable %q already exists with dimensions %v, written with %v", ErrUnsupported, v.Name, old.Dims, v.Dims)
+		return nil, fmt.Errorf("%w: variable %q already exists with dimensions %v, written with %v", errUnsupported, v.Name, old.Dims, v.Dims)
 	}
 	for i, d := range old.Dims {
 		size := old.Shape[i]

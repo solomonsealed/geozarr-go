@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -254,7 +255,7 @@ func TestUnsupportedCRS(t *testing.T) {
 		double(geokeys.ProjCenterLat, 45), double(geokeys.ProjCenterLong, 10))
 	nd, _ := zarr.FromSlice([]uint64{1, 4, 4}, make([]uint8, 16))
 	_, err := writeCOG(t, cog.Spec{Width: 4, Height: 4, Bands: 1, DataType: "uint8", GeoKeys: keys, Transform: [6]float64{0, 1, 0, 0, 0, -1}}, nd)
-	if !errors.Is(err, geozarr.ErrUnsupported) {
+	if !errors.Is(err, geozarr.ErrUnsupported) || !strings.Contains(err.Error(), "cogsrc: geozarr: unsupported:") {
 		t.Errorf("opening a COG in azimuthal equidistant: %v", err)
 	}
 }
