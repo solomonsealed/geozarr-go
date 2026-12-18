@@ -100,11 +100,18 @@ Icechunk fixtures reuse the previous archive if the repository format and
 stored Zarr keys have the same contents. A fresh recording still opens and
 compares the new repository.
 
-The recordings replay on any platform (CI replays them on Linux x86-64): the
-tests generate the same cases everywhere, avoiding what differs by
-architecture (multiply-adds Go fuses on arm64 only, `math` functions' last
-bits, conversions of floats out of range), and rounding the coordinates
-they project with Go. They were made on macOS on arm64, and live runs
+The recordings replay on any platform: the tests generate the same cases
+everywhere, avoiding what differs by architecture (multiply-adds Go fuses
+on arm64 only, `math` functions' last bits, conversions of floats out of
+range). `TestGrids` and `TestTransformBounds` also store the Go-projected
+coordinates used to generate their test cases alongside the Python answers
+(`grid_input` entries). Rounding these coordinates is insufficient near a
+rounding boundary. Replay and default live runs reuse the recorded inputs,
+keeping the datasets and boxes identical across platforms. Live runs with
+custom seeds or case counts generate new inputs, and recording saves those
+inputs as well as the independently computed Python answers. All grid and
+projection comparisons still run against Go's actual implementation.
+The Python answers were made on macOS on arm64, and live runs
 belong there too: the reference libraries round differently on other
 platforms. NumPy's float-to-integer casts saturate on arm64 (x86 gives the
 minimum integer), and Go follows arm64. `numpy.linalg.solve` with
