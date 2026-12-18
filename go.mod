@@ -5,7 +5,7 @@ go 1.26
 require (
 	github.com/solomonsealed/geotiff-go v0.0.0-20261217075020-a903ad1ca035
 	github.com/solomonsealed/icechunk-go v0.2.0
-	github.com/solomonsealed/zarr-go v0.1.0
+	github.com/solomonsealed/zarr-go v0.3.0
 )
 
 require (
