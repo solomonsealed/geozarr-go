@@ -571,7 +571,7 @@ func (w *writer) encodeExisting(v *VariableSpec) (*encVar, error) {
 }
 
 // dtypeOfName parses a decoded data type name ("float32",
-// "datetime64[ns]", "object").
+// "datetime64[ns]", "StringDType()", "object").
 func dtypeOfName(name string) dtype {
 	if name == "object" {
 		return dtObject
