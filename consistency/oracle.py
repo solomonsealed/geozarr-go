@@ -1182,6 +1182,25 @@ def op_open_cog(req):
     return out
 
 
+@op
+def op_cog_window(req):
+    """Read one bounded window of a public single-band COG through rasterio."""
+    import rasterio
+    from rasterio.windows import Window
+
+    row, col = req["start"]
+    height, width = req["count"]
+    with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"):
+        with rasterio.open(req["path"]) as src:
+            return {
+                "shape": [src.height, src.width],
+                "crs": src.crs.to_string(),
+                "transform": affine_list(src.transform),
+                "nodata": src.nodata,
+                "values": to_wire(src.read(1, window=Window(col, row, width, height))),
+            }
+
+
 # ---------------------------------------------------------------------------
 
 

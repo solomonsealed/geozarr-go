@@ -50,6 +50,12 @@ or different runs. With `GEOZARR_ICECHUNK_LIVE=1`, `TestPublicIcechunk` also
 compares three public Icechunk repositories (dynamical.org's GFS forecast,
 ERA5 from WeatherBench 2, and GLAD land cover) over the network.
 
+Set `GEOZARR_COG_LIVE=1` in a live run to compare the original 70°N Copernicus
+GLO-30 COG (N70 E023) over HTTPS with rasterio. `TestPublicCOG` reads two small
+windows across tile boundaries and at the image edge, comparing raw samples,
+shape, EPSG code, transform, and nodata. The miniature Copernicus fixture in
+`TestCOG` runs in the offline replay.
+
 Without `GEOZARR_PYTHON`, the tests replay recordings of Python's answers
 (`testdata/recordings`, 7 MB, keyed by a hash of each request) and of the
 stores Python wrote (`testdata/stores`), in a few seconds. Datasets Go writes
