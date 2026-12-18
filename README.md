@@ -362,7 +362,14 @@ does: from NAVD88 to NAD83(2011) ellipsoidal heights with GEOID18, or from
 WGS 84 ellipsoidal heights to EGM2008 with its inverse, say. Grids are not
 bundled: `ReadGTX` reads PROJ's and VDatum's GTX files, and
 `ReadVerticalGrid` a dataset's variable (all of it, or the nodes around an
-area), such as a grid in a Zarr store.
+area), such as a grid in a Zarr store or a GeoTIFF opened with `cogsrc.Open`
+using `cogsrc.DataName` as the variable name. The window's longitudes can
+use either -180–180 or 0–360, even for regional grids. To read PROJ's
+GEOID18 GeoTIFF, register its geographic CRS EPSG:6318 (NAD83(2011),
+GRS80) with `RegisterCRS` using its WKT definition. The opt-in
+[real-grid comparison](consistency/README.md#running) reads the original
+GEOID18 and EGM2008 GeoTIFFs in small windows and compares both directions
+of the shifts with pyproj.
 
 Projections, ported from PROJ 9.8:
 
