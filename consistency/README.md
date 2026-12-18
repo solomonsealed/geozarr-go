@@ -242,6 +242,12 @@ them, and each place is commented in the tests:
   with the message xarray gives a value of the right length. The
   generated encodings are ints or lists of ints, so none reaches this;
   `TestChunkEncodings` in `write_safety_test.go` covers it.
+- **Go does not cast numbers to strings.** Values written into an
+  existing string variable (in mode "a", an append or a region) take the
+  encoding it was read with, `StringDType()`, and xarray casts numbers to
+  strings with it. Go refuses the cast. The generated appends and region
+  writes have no string variables, so none reaches this;
+  `TestRejectedWritesPreserveStore` in `write_safety_test.go` covers it.
 
 ## Wire format
 

@@ -131,11 +131,21 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 				`region [-1, 1) of dimension "x" starts at a negative index`},
 			{"region that ends before it starts", ds(ints(t, "s", "y", 50), ints(t, "data", "x", 9, 10)), geo.WriteOptions{Region: map[string][2]int{"y": {0, 1}, "x": {2, 0}}},
 				`region [2, 0) of dimension "x" ends before it starts`},
+			// xarray casts the ints to strings with the encoding the string
+			// variable was read with, StringDType().
+			{"ints into an existing string variable", ds(ints(t, "names", "y", 1)), geo.WriteOptions{Mode: "a"},
+				`cannot cast int32 to StringDType() (encoding variable "names")`},
+			{"ints into an existing string variable, region", ds(ints(t, "names", "y", 1)), geo.WriteOptions{Region: map[string][2]int{"y": {0, 1}}},
+				`cannot cast int32 to StringDType() (encoding variable "names")`},
+			{"strings into an existing int variable", ds(strs(t, "s", "y", "p")), geo.WriteOptions{Mode: "a"},
+				"mismatched dtypes for variable s between Zarr store on disk and dataset to append: store has dtype int32 but dataset to append has dtype StringDType()"},
+			{"fixed-width strings into an existing string variable", ds(fixedStrs(t, "names", "y", "p")), geo.WriteOptions{Mode: "a"},
+				"mismatched dtypes for variable names between Zarr store on disk and dataset to append: store has dtype StringDType() but dataset to append has dtype <U1"},
 		}
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("v%d/%s", format, tc.name), func(t *testing.T) {
 				s := zarr.NewMemoryStore()
-				original := ds(ints(t, "x", "x", 1, 2), ints(t, "data", "x", 7, 8), ints(t, "s", "y", 5))
+				original := ds(ints(t, "x", "x", 1, 2), ints(t, "data", "x", 7, 8), ints(t, "s", "y", 5), strs(t, "names", "y", "a"))
 				if err := geo.Write(ctx, s, "", original, &geo.WriteOptions{ZarrFormat: format}); err != nil {
 					t.Fatal(err)
 				}

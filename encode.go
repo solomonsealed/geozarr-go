@@ -757,7 +757,13 @@ func goFill(x any, dt dtype) (any, error) {
 // "i2", "u1", "bool", "complex64", "datetime64[ns]", "S1".
 var numpyDTypeName = regexp.MustCompile(`^([<>|=]?)([biufcMmSU])(\d+)(?:\[(\w+)\])?$`)
 
+// parseNumpyDType parses the NumPy dtype strings numpyDTypeName does, and
+// "StringDType()", the variable-length string type xarray decodes Zarr
+// string arrays to (and Open reports in their encoding).
 func parseNumpyDType(s string) (dtype, error) {
+	if s == "StringDType()" {
+		return dtype{kind: 'T'}, nil
+	}
 	names := map[string]string{
 		"bool": "b1", "int8": "i1", "int16": "i2", "int32": "i4", "int64": "i8",
 		"uint8": "u1", "uint16": "u2", "uint32": "u4", "uint64": "u8",
