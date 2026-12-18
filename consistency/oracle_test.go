@@ -307,8 +307,7 @@ func (o *oracle) call(op string, req map[string]any, result any) error {
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(line)
-	key := hex.EncodeToString(sum[:16])
+	key := recordingKey(line)
 	var resp []byte
 	if o.live != nil {
 		if resp, err = o.live.call(line); err != nil {
@@ -344,6 +343,11 @@ func (o *oracle) call(op string, req map[string]any, result any) error {
 		return decodeResponse(r.OK, result)
 	}
 	return nil
+}
+
+func recordingKey(line []byte) string {
+	sum := sha256.Sum256(line)
+	return hex.EncodeToString(sum[:16])
 }
 
 // marshalRequest encodes a request deterministically (sorted keys), so

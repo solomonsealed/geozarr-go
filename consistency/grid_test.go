@@ -195,7 +195,73 @@ func gridStore(t *testing.T, o *oracle, c *gridCase, path string) zarr.Store {
 	return store
 }
 
-type gridGen struct{ cfGridGen }
+type gridGen struct {
+	cfGridGen
+	o      *oracle
+	inputs map[string]json.RawMessage
+}
+
+func newGridGen(o *oracle, def int64) gridGen {
+	g := gridGen{cfGridGen: cfGridGen{gen{newRand(seed(o, def))}}, o: o}
+	if !o.isLive() {
+		g.inputs = o.answer
+	} else if *seedFlag == 0 && *casesArg == 0 {
+		g.inputs = o.recorded()
+	}
+	return g
+}
+
+type projectedInput struct {
+	X, Y  float64
+	Valid bool
+}
+
+// project returns a canonical coordinate used to construct a random test
+// case. Rounding alone cannot stabilize all Go projections across platforms:
+// the last bits can land on either side of a rounding boundary. Persist the
+// case inputs alongside the Python answers so replay and default live runs
+// use the same coordinates. The comparisons themselves still invoke Go's
+// actual geospatial operations and the Python oracle independently.
+func (g gridGen) project(crs *geozarr.CRS, inverse bool, x, y float64) (float64, float64, bool) {
+	o := g.o
+	o.t.Helper()
+	req := map[string]any{"op": "grid_generator_projection", "crs": crs.String(), "inverse": inverse, "x": pyFloat(x), "y": pyFloat(y)}
+	line, err := marshalRequest(req)
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	key := recordingKey(line)
+	var p struct {
+		Input *projectedInput `json:"grid_input"`
+	}
+	if raw, ok := g.inputs[key]; ok {
+		if err := json.Unmarshal(raw, &p); err != nil || p.Input == nil {
+			o.t.Fatalf("invalid recorded grid generator input %s: %s", line, raw)
+		}
+	} else {
+		if !o.isLive() {
+			o.t.Fatalf("no recorded grid generator input %.200s (re-record with GEOZARR_PYTHON and -geozarr.record)", line)
+		}
+		var px, py float64
+		if inverse {
+			px, py, err = crs.Inverse(x, y)
+		} else {
+			px, py, err = crs.Forward(x, y)
+		}
+		p.Input = &projectedInput{}
+		if err == nil {
+			*p.Input = projectedInput{X: fixed(px), Y: fixed(py), Valid: true}
+		}
+	}
+	if *record {
+		raw, err := json.Marshal(p)
+		if err != nil {
+			o.t.Fatal(err)
+		}
+		o.answer[key] = raw
+	}
+	return p.Input.X, p.Input.Y, p.Input.Valid
+}
 
 // rioDeclarations are the declarations rioxarray writes.
 var rioDeclarations = map[string]map[string]any{
@@ -312,9 +378,9 @@ func (g gridGen) dataset() *gridCase {
 			cx, cy = lon, lat
 			break
 		}
-		x, y, err := c.crs.Forward(lon, lat)
-		if err == nil {
-			cx, cy = fixed(x), fixed(y)
+		x, y, ok := g.project(c.crs, false, lon, lat)
+		if ok {
+			cx, cy = x, y
 			break
 		}
 	}
@@ -579,7 +645,7 @@ func compareFloats(t *testing.T, label string, got []float64, goErr error, py py
 
 func TestGrids(t *testing.T) {
 	o := pythonOracle(t)
-	g := gridGen{cfGridGen{gen{newRand(seed(o, 7))}}}
+	g := newGridGen(o, 7)
 	ctx := context.Background()
 	var compared, clips, ambiguous int
 	// compare compares a case, reporting whether to go on.
@@ -621,7 +687,7 @@ func TestGrids(t *testing.T) {
 	}
 	// Curvilinear grids: rioxarray finds their spatial dimensions and
 	// size, but no transform, resolution or bounds from their coordinates.
-	g = gridGen{cfGridGen{gen{newRand(seed(o, 16))}}}
+	g.r = newRand(seed(o, 16))
 	for i := range cases(o, 60) {
 		c := g.dataset()
 		for !g.twoDimensional(c) {
@@ -716,8 +782,8 @@ func (g gridGen) clip(t *testing.T, o *oracle, c *gridCase, grid *geozarr.Grid, 
 		req["crs"] = code
 		var lons, lats []float64
 		for _, p := range [][2]float64{{c.extent[0], c.extent[1]}, {c.extent[2], c.extent[3]}, {c.extent[0], c.extent[3]}, {c.extent[2], c.extent[1]}} {
-			if lon, lat, err := c.crs.Inverse(p[0], p[1]); err == nil {
-				lons, lats = append(lons, fixed(lon)), append(lats, fixed(lat))
+			if lon, lat, ok := g.project(c.crs, true, p[0], p[1]); ok {
+				lons, lats = append(lons, lon), append(lats, lat)
 			}
 		}
 		if len(lons) == 0 {
@@ -832,7 +898,7 @@ func (g gridGen) around(w, s, e, n float64) []float64 {
 
 func TestTransformBounds(t *testing.T) {
 	o := pythonOracle(t)
-	g := gridGen{cfGridGen{gen{newRand(seed(o, 8))}}}
+	g := newGridGen(o, 8)
 	var compared, nan int
 	for i := range cases(o, 300) {
 		a, b := codeRegions[g.pick(len(codeRegions))], codeRegions[g.pick(len(codeRegions))]
@@ -846,8 +912,8 @@ func TestTransformBounds(t *testing.T) {
 			// A box in the source's coordinates, from its region.
 			var xs, ys []float64
 			for _, p := range [][2]float64{{w, s}, {e, n}, {w, n}, {e, s}, {(w + e) / 2, (s + n) / 2}} {
-				if x, y, err := src.Forward(p[0], p[1]); err == nil {
-					xs, ys = append(xs, fixed(x)), append(ys, fixed(y))
+				if x, y, ok := g.project(src, false, p[0], p[1]); ok {
+					xs, ys = append(xs, x), append(ys, y)
 				}
 			}
 			w, s, e, n = pyMinMax(xs, ys)
@@ -904,7 +970,7 @@ func TestTransformBounds(t *testing.T) {
 
 func TestRowCol(t *testing.T) {
 	o := pythonOracle(t)
-	g := gridGen{cfGridGen{gen{newRand(seed(o, 9))}}}
+	g := gridGen{cfGridGen: cfGridGen{gen{newRand(seed(o, 9))}}}
 	var compared int
 	for i := range cases(o, 200) {
 		res := math.Pow(10, float64(g.pick(8)-3)) * (1 + float64(g.r.Float64()*9))
