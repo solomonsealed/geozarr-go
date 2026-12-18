@@ -1,0 +1,59 @@
+# v0.1.0 release notes (draft)
+
+## Highlights
+
+- Open labeled Zarr v2 and v3 datasets, Icechunk sessions, and GeoTIFFs or COGs.
+  Select coordinates and windows, decode CF values, reproject coordinates, and
+  build GeoZarr pyramids.
+- Shift supported horizontal reference frames with time-dependent Helmert
+  transforms and shift heights using caller-supplied geoid grids.
+- Writes validate dimensions, encodings and other inputs before changing the
+  store, and keep consolidated metadata current.
+- Icechunk datasets use the provider's `icezarr` store. It lists chunk keys
+  under a prefix, returns an error for a byte range beyond a chunk, and returns
+  an error matching `zarr.ErrReadOnly` for writes to a read-only session.
+
+## Python compatibility
+
+The [consistency guide](consistency/README.md#where-go-and-python-differ-on-purpose)
+describes the differences exercised or accounted for by the reference suite.
+
+- Coordinate selection follows NumPy for negative steps and measures integer
+  label distances and tolerances exactly.
+- Georeferencing implements inherited GeoZarr properties, node registration,
+  clip windows without an explicit CRS, correct EPSG:3410 ESRI WKT parameters,
+  and domain-aware transformed bounds. `TransformCoords` passes through each
+  CRS's geographic coordinates. `Transformer` applies explicit datum shifts.
+- Invalid writes are refused before changing storage. Dimension lengths and
+  integer chunk encodings are checked, and grid-mapping names cannot replace
+  data or dimension variables. Decoding very early datetime reference dates
+  with NaT can exceed the supported timestamp range.
+- Pyramid aggregation follows the recipe and arithmetic documented in the
+  consistency guide. Lossless codecs are compared on decoded values when
+  compressed bytes differ, including zstd, gzip, zlib, LZMA and Blosc with zstd
+  or zlib. Deterministic codecs also have byte comparisons.
+- The complete comparison includes reference CRS behavior for definitions
+  with invalid projection parameters.
+
+## Release verification
+
+The preparation branch requires Go 1.26 and zarr-go v0.3.0. Update the Icechunk
+and GeoTIFF requirements to their published v0.3.0 and v0.1.0 releases before
+cutting this tag.
+
+On the final dependency commit, run the offline checks and the live reference
+suite on arm64 macOS with a fresh virtual environment built from
+`consistency/requirements.txt`:
+
+```sh
+./scripts/check
+GOWORK=off GEOZARR_PYTHON=.venv/bin/python GEOZARR_ICECHUNK_LIVE=1 GEOZARR_COG_LIVE=1 \
+  go test ./consistency/ -count=1 -v -timeout 30m
+```
+
+Keep the live summary, `TestOracleVersions`, and exact tested commit with the
+release. The COG test includes direct sample and metadata checks against the
+public Copernicus tile at 70°N. Confirm the final default-branch CI and run the
+[downstream check](CONTRIBUTING.md#prepare-a-release-candidate) with icechunk-utm
+against the final dependencies. Record the tested revisions and any remaining
+limitations before publication.
