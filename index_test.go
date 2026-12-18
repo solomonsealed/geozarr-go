@@ -410,3 +410,52 @@ func TestSelNativeDatetimeUnits(t *testing.T) {
 		}
 	}
 }
+
+// Sel finds the same positions on a native timedelta64 coordinate, as
+// zarr-python writes a NumPy timedelta64 array, in weeks or a scaled unit
+// as in nanoseconds: CF decoding passes it through in its unit (#65).
+func TestSelNativeTimedeltaUnits(t *testing.T) {
+	ctx := t.Context()
+	const week = 7 * 24 * time.Hour
+	leads := []time.Duration{week, 2 * week, 3 * week}
+	for _, dt := range []zarr.DataType{zarr.Timedelta64("ns", 1), zarr.Timedelta64("s", 1), zarr.Timedelta64("W", 1), zarr.Timedelta64("s", 10)} {
+		s := zarr.NewMemoryStore()
+		if _, err := zarr.CreateGroup(ctx, s, "", zarr.GroupSpec{ZarrFormat: 3}, nil); err != nil {
+			t.Fatal(err)
+		}
+		arr, err := zarr.CreateArray(ctx, s, "lead", zarr.ArraySpec{ZarrFormat: 3, Shape: []uint64{3}, ChunkShape: []uint64{3}, Type: dt, DimensionNames: []string{"lead"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := zarr.FromValues([]uint64{3}, dt, leads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := arr.Write(ctx, []uint64{0}, a); err != nil {
+			t.Fatal(err)
+		}
+		ds, err := geo.Open(ctx, geo.StoreSource(s), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := ds.Variable("lead").DataType(), geo.NumPyType(dt); got != want {
+			t.Errorf("lead decodes as %s, want %s", got, want)
+		}
+		for _, c := range []struct {
+			label any
+			opts  *geo.SelOptions
+			want  zarr.DimSelector
+		}{
+			{leads[1], nil, zarr.Index(1)},
+			{week + 32*time.Hour, &geo.SelOptions{Method: "nearest"}, zarr.Index(0)},
+			{week + 32*time.Hour, &geo.SelOptions{Method: "nearest", Tolerance: 2 * 24 * time.Hour}, zarr.Index(0)},
+		} {
+			sel, err := ds.Sel(ctx, map[string]any{"lead": c.label}, c.opts)
+			if err != nil {
+				t.Errorf("%s sel %v %+v: %v", geo.NumPyType(dt), c.label, c.opts, err)
+			} else if sel["lead"] != c.want {
+				t.Errorf("%s sel %v %+v: selector %v, want %v", geo.NumPyType(dt), c.label, c.opts, sel["lead"], c.want)
+			}
+		}
+	}
+}
