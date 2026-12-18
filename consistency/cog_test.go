@@ -18,6 +18,7 @@ import (
 	geozarr "github.com/solomonsealed/geozarr-go"
 	"github.com/solomonsealed/geozarr-go/cogsrc"
 	zarr "github.com/solomonsealed/zarr-go"
+	"github.com/solomonsealed/zarr-go/httpstore"
 )
 
 // TestCOG compares the GeoTIFFs of ../cogsrc/testdata (written by GDAL;
@@ -90,6 +91,88 @@ func TestCOG(t *testing.T) {
 			count("GeoTIFFs read", 1)
 			count("GeoTIFF overviews read", len(py.Overviews))
 		})
+	}
+}
+
+// TestPublicCOG compares the public 70°N Copernicus DEM directly with rasterio.
+// The miniature dem.tif exercises the same layout during offline replay.
+func TestPublicCOG(t *testing.T) {
+	if os.Getenv("GEOZARR_PYTHON") == "" || os.Getenv("GEOZARR_COG_LIVE") == "" || *record {
+		t.Skip("set GEOZARR_COG_LIVE=1 in a live run to compare a public COG")
+	}
+	o := pythonOracle(t)
+	ctx := t.Context()
+	const base = "https://copernicus-dem-30m.s3.amazonaws.com/"
+	const tile = "Copernicus_DSM_COG_10_N70_00_E023_00_DEM"
+	const key = tile + "/" + tile + ".tif"
+	st, err := httpstore.New(base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, err := cogsrc.Open(ctx, st, key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := ds.Variable(cogsrc.DataName)
+	if v == nil {
+		t.Fatal("missing band_data")
+	}
+	grid, err := ds.Grid(ctx, cogsrc.DataName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transform, err := grid.Transform(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crs, err := grid.CRS()
+	if err != nil || crs == nil {
+		t.Fatalf("CRS: %v (%v)", crs, err)
+	}
+	// Read across the 1024-pixel tile boundaries, and at the partial edge tile.
+	for _, w := range []struct{ start, count []uint64 }{
+		{[]uint64{1019, 1019}, []uint64{10, 10}},
+		{[]uint64{3591, 1191}, []uint64{9, 9}},
+	} {
+		req := map[string]any{"path": base + key, "start": w.start, "count": w.count}
+		var py struct {
+			Shape     []uint64  `json:"shape"`
+			CRS       string    `json:"crs"`
+			Transform []jfloat  `json:"transform"`
+			Nodata    *float64  `json:"nodata"`
+			Values    wireArray `json:"values"`
+		}
+		if err := o.call("cog_window", req, &py); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(v.Shape, []uint64{3600, 1200}) || !slices.Equal(v.Shape, py.Shape) {
+			t.Fatalf("shape %v, rasterio %v", v.Shape, py.Shape)
+		}
+		if crs.Code != "EPSG:4326" || crs.Code != py.CRS {
+			t.Errorf("CRS %s, rasterio %s", crs.Code, py.CRS)
+		}
+		if !sameFloats(transform[:], py.Transform) {
+			t.Errorf("transform %v, rasterio %v", transform, py.Transform)
+		}
+		fill, hasFill := v.Encoding["_FillValue"]
+		if py.Nodata == nil {
+			if hasFill {
+				t.Errorf("nodata %v, rasterio none", fill)
+			}
+		} else if !hasFill || !jsonEqual(fill, *py.Nodata) {
+			t.Errorf("nodata %v, rasterio %v", fill, *py.Nodata)
+		}
+		region, err := v.Array.Read(ctx, w.start, w.count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(region.Shape, py.Values.Shape) {
+			t.Errorf("window shape %v, rasterio %v", region.Shape, py.Values.Shape)
+		}
+		if err := sameData(&geozarr.Data{Values: region}, py.Values); err != nil {
+			t.Errorf("window %v: %v", w.start, err)
+		}
+		t.Logf("window %v shape %v, CRS %s, transform %v, nodata %v", w.start, w.count, crs.Code, transform, fill)
 	}
 }
 
