@@ -1,4 +1,4 @@
-"""Generates ../crs_meta.json.gz: for every CRS code geozarr-go knows, the
+"""Generates ../crs_meta.json.gz: for every CRS code geodesy-go knows, the
 WKT GDAL writes for it (rasterio's CRS.to_wkt()) and the grid mapping
 attributes rioxarray's write_crs gives it (pyproj's CF grid mapping, and
 that WKT as crs_wkt and spatial_ref), so that Go writes them byte for
@@ -11,6 +11,7 @@ import gzip
 import json
 import os
 import re
+import subprocess
 import warnings
 
 warnings.simplefilter("ignore")
@@ -20,12 +21,18 @@ import rasterio.crs  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# The UTM families of crs_epsg.go: (base, first zone, last zone).
+# The UTM families of geodesy-go's crs_epsg.go: (base, first zone, last
+# zone).
 UTM = [(32600, 1, 60), (32700, 1, 60), (32200, 1, 60), (32300, 1, 60), (26900, 1, 23), (26700, 3, 22), (25800, 28, 38), (28300, 48, 58), (7800, 46, 59)]
 
 
 def codes():
-    table = open(os.path.join(HERE, "..", "crs_epsg_table.go")).read()
+    # The table of the geodesy-go version go.mod requires.
+    geodesy = subprocess.run(
+        ["go", "list", "-m", "-f", "{{.Dir}}", "github.com/solomonsealed/geodesy-go"],
+        cwd=os.path.join(HERE, ".."), check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    table = open(os.path.join(geodesy, "crs_epsg_table.go")).read()
     out = [f"EPSG:{c}" for c in re.findall(r"^\t(\d+): ", table, re.M)]
     for base, first, last in UTM:
         out += [f"EPSG:{base + z}" for z in range(first, last + 1)]

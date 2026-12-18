@@ -34,15 +34,3 @@ func TestBuiltinCRSDatums(t *testing.T) {
 		}
 	}
 }
-
-func TestDatumKey(t *testing.T) {
-	for _, tc := range [][2]string{
-		{"NAD83_National_Spatial_Reference_System_2011", "NAD83 (National Spatial Reference System 2011)"},
-		{"Potsdam_Datum_83", "Potsdam Datum/83"},
-		{"north_american_datum_1983", "North American Datum 1983"},
-	} {
-		if datumKey(tc[0]) != datumKey(tc[1]) {
-			t.Errorf("%q and %q differ: %q, %q", tc[0], tc[1], datumKey(tc[0]), datumKey(tc[1]))
-		}
-	}
-}

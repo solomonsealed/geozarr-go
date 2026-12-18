@@ -64,16 +64,16 @@ func addRioDeclaration(attrs *Attrs, conv string) {
 	attrs.Set("zarr_conventions", append(slices.Clip(l), rioDeclaration(conv)))
 }
 
-// crsWKT returns the WKT rioxarray writes for a CRS (GDAL's), and its
-// grid mapping attributes.
-func (c *CRS) rioxarrayAttrs() (string, Attrs, error) {
-	if c.fromCode != "" {
-		if m, ok := metaOf(c.fromCode); ok {
+// rioxarrayAttrs returns the WKT rioxarray writes for a CRS (GDAL's), and
+// its grid mapping attributes.
+func rioxarrayAttrs(c *CRS) (string, Attrs, error) {
+	if code := c.Builtin(); code != "" {
+		if m, ok := metaOf(code); ok {
 			return m.WKT, m.gridMappingAttrs(), nil
 		}
 	}
-	if c.cf != nil {
-		wkt, cf, err := cfExport(c.cf)
+	if attrs := cfOf(c); attrs != nil {
+		wkt, cf, err := cfExport(attrs)
 		if err != nil {
 			return "", nil, err
 		}
@@ -103,7 +103,7 @@ func (ds *DatasetSpec) WriteCRS(crs *CRS, opts *GeoOptions) error {
 	if err != nil {
 		return err
 	}
-	wkt, attrs, err := crs.rioxarrayAttrs()
+	wkt, attrs, err := rioxarrayAttrs(crs)
 	if err != nil {
 		return err
 	}

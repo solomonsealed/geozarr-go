@@ -1,7 +1,6 @@
 package geozarr
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -14,10 +13,6 @@ import (
 // and xarray/coding), with its defaults: mask and scale, decode times and
 // timedeltas, booleans. It is planned once from a variable's attributes,
 // then applied to whatever values are read.
-
-// ErrUnsupported is wrapped by errors for variables xarray would decode to
-// values this package cannot represent (Python objects other than dates).
-var ErrUnsupported = errors.New("geozarr: unsupported")
 
 // A Decoder decodes the values of one variable as xarray does.
 type Decoder struct {

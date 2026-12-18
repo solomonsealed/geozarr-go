@@ -11,7 +11,8 @@ which handles the Zarr format, and covers the geospatial layers above it:
 - **the Zarr conventions** GeoZarr builds on (`proj`, `spatial`,
   `multiscales`), read, validated and written as zarr-cm does;
 - **coordinate reference systems** from EPSG codes, WKT, PROJJSON, PROJ
-  strings and CF grid mappings, with PROJ's projections;
+  strings and CF grid mappings, with PROJ's projections, through
+  [geodesy-go](https://github.com/solomonsealed/geodesy-go);
 - **grid georeferencing** as rioxarray does it: spatial dimensions, CRS,
   affine transform, bounds, and `clip_box`, read, and written as
   `write_crs` and `write_transform` write them;
@@ -333,6 +334,16 @@ every revision zarr-cm (0.5) knows, from the `refs/tags/v1` schemas to v0.1:
 
 ### Coordinate reference systems
 
+The CRS, projection, datum shift and vertical grid code is
+[geodesy-go](https://github.com/solomonsealed/geodesy-go)'s, which was
+extracted from this package. `CRS`, `Transformer`, `Helmert`,
+`VerticalGrid`, `VerticalGridOptions` and `VerticalShift` are aliases of its
+types, so values pass between the two packages, and `ErrUnsupported`,
+`ErrOutsideDomain` and `ErrInvalidProjection` are its errors, for
+`errors.Is`. Its error messages start with `geodesy:`. The CF grid
+mappings, the proj and spatial conventions, rioxarray's attributes,
+`TransformBounds` and `ReadVerticalGrid` are this package's.
+
 `ParseCRS` reads any of these forms:
 
 - an authority code;
@@ -347,9 +358,11 @@ Built-in codes:
 
 - the UTM zones of WGS 84, WGS 72, NAD83, NAD27, ETRS89, GDA94 and GDA2020;
 - `OGC:CRS84`;
-- 249 common EPSG CRSs, generated from pyproj (`crs_epsg_table.go`).
+- 249 common EPSG CRSs, generated from pyproj (geodesy-go's
+  `crs_epsg_table.go`).
 
-`RegisterCRS` adds others.
+`RegisterCRS` adds others, to geodesy-go's registry, which its functions
+share.
 
 `CRS.Datum` is the name PROJ gives the CRS's datum: "NAD83 (National
 Spatial Reference System 2011)" whether the definition is a code, WKT2,
@@ -371,7 +384,7 @@ GRS80) with `RegisterCRS` using its WKT definition. The opt-in
 GEOID18 and EGM2008 GeoTIFFs in small windows and compares both directions
 of the shifts with pyproj.
 
-Projections, ported from PROJ 9.8:
+Projections, ported from PROJ 9.8 in geodesy-go:
 
 - transverse Mercator (Poder/Engsager) and UTM;
 - Lambert conformal conic;
@@ -544,7 +557,9 @@ session as its store.
   other codecs, blosc with lz4 (Zarr v2's default), LZ4 and bz2 among
   them, write the same bytes.
 - **CRSs are written from built-in codes and CF grid mappings.** Others
-  (from WKT or PROJJSON, say) are refused with `ErrUnsupported`.
+  (from WKT or PROJJSON, say) are refused with `ErrUnsupported`, as is a
+  copy of a CRS `CRSFromCF` made: it remembers the grid mapping of the CRS
+  it returned, which a `geodesy.CRS` has no field for.
 - **A pyramid is one recipe.** GeoZarr does not say how levels are
   computed: `BuildPyramid` coarsens by an integer factor, dropping the cells
   left over at the edges, with nearest or average resampling.
@@ -556,6 +571,18 @@ session as its store.
 - **Projections beyond the list above are refused** with `ErrUnsupported`,
   as are geocentric and vertical CRSs (a compound CRS's horizontal part is
   read, and the name of its vertical datum).
+- **CRSs whose prime meridian is not Greenwich are refused** with
+  `ErrUnsupported`, as `TransformCoords` and `Transformer` count every
+  CRS's longitudes from Greenwich: `+pm` in PROJ strings, `PRIMEM` in WKT,
+  `prime_meridian` in PROJJSON, and `longitude_of_prime_meridian` or
+  `prime_meridian_name` in CF grid mappings. So are the spheres PROJ strings
+  take from an ellipsoid other than `+R_A` (`+R_V`, `+R_a`, `+R_g`, `+R_h`,
+  `+R_lat_a` and `+R_lat_g`).
+- **WKT and PROJJSON nested deeper than 64 levels are refused**, so a
+  hostile definition cannot overflow the stack. PROJ writes 9 levels at
+  most.
+- **PROJJSON text with a bare `NaN` or `Infinity` is refused**
+  ([geodesy-go#19](https://github.com/solomonsealed/geodesy-go/issues/19)).
 
 ## Testing
 
@@ -566,6 +593,8 @@ module tidiness, vet, the js/wasm and wasip1/wasm builds, and the tests
 under the race detector, which replay the recorded Python answers. It needs
 no Python and changes no files. The live comparison with Python, which CI
 runs on arm64 macOS, is described in [consistency](consistency/README.md).
+geodesy-go's own tests compare its CRSs, datum shifts and vertical grids
+with PROJ; this package's compare them, through its API, with pyproj.
 
 ## License
 

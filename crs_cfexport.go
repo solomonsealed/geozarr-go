@@ -5,6 +5,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	geodesy "github.com/solomonsealed/geodesy-go"
 )
 
 // Writing CRSs made from CF grid mapping parameters as rioxarray writes
@@ -149,15 +151,14 @@ func (d cfDatum) projEllps() string {
 		return "+R=" + projNumber(d.a)
 	}
 	for _, name := range []string{"GRS80", "WGS84", "WGS72", "intl", "bessel", "clrk66", "clrk80", "airy", "krass", "aust_SA", "GRS67", "evrst30", "helmert", "hough", "mod_airy", "andrae", "danish"} {
-		e, ok := namedEllipsoids[name]
+		a, erf, b, ok := geodesy.NamedEllipsoid(name)
 		if !ok {
 			continue
 		}
-		erf := e[1]
-		if erf == 0 && e[2] != 0 {
-			erf = e[0] / (e[0] - e[2])
+		if erf == 0 && b != 0 {
+			erf = a / (a - b)
 		}
-		if math.Abs(d.a-e[0]) < 1e-10*d.a && math.Abs(d.rf-erf) < 1e-10*d.rf {
+		if math.Abs(d.a-a) < 1e-10*d.a && math.Abs(d.rf-erf) < 1e-10*d.rf {
 			return "+ellps=" + name
 		}
 	}

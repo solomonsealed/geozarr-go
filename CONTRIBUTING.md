@@ -44,12 +44,13 @@ re-record.
   versions. A disagreement is a bug unless
   [Where Go and Python differ on purpose](consistency/README.md#where-go-and-python-differ-on-purpose)
   lists it. Add a new difference there with a test.
-- Check CRS and datum changes against PROJ. `TestCRSCodes` and `TestCRSCF`
-  compare with pyproj. Datum names, datum shifts and geoid heights come from
-  `projinfo`, `cs2cs` and `cct`, with the commands in
-  [crs_datum_test.go](crs_datum_test.go),
-  [datum_shifts.txt](testdata/datum_shifts.txt) and
-  [vgrid_test.go](vgrid_test.go). Record the PROJ version with new values.
+- Make changes to CRS parsing, projections, datum shifts and vertical grids
+  in [geodesy-go](https://github.com/solomonsealed/geodesy-go), whose types
+  this package aliases, and require its release here. Check CRS changes
+  here against PROJ: `TestCRSCodes` and `TestCRSCF` compare with pyproj, and
+  [crs_test.go](crs_test.go) and [vgrid_test.go](vgrid_test.go) record the
+  `proj` and `cct` commands their values come from. Record the PROJ version
+  with new values.
 - For `Write`, `WriteCRS`, `WriteTransform` and pyramids, describe the
   encoding choices (dtype, scale and offset, fill values, time units, chunks
   and codecs) and the CRS and its units. Show what remains readable after a
