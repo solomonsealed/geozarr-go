@@ -19,6 +19,9 @@ wasip1/wasm, and runs the tests under the race detector with `GOWORK=off`.
 The [consistency tests](consistency/README.md) replay recorded Python answers,
 so it needs no Python. See [Testing](README.md#testing).
 
+CI's `verify` job also runs Staticcheck. Use the same pinned version locally
+with `GOWORK=off go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...`.
+
 The live comparison runs the same tests against the Python stack pinned in
 [requirements.txt](consistency/requirements.txt). Run it on arm64 macOS, where
 the recordings were made and where CI's `consistency` job runs it for every
