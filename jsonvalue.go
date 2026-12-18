@@ -307,6 +307,14 @@ const (
 	negInfToken = "\x00geozarr:-Infinity"
 )
 
+// JSON uses \u0000 for NUL, while strconv.Quote writes the Go escape \x00.
+var nanJSON, infJSON, negInfJSON = jsonString(nanToken), jsonString(infToken), jsonString(negInfToken)
+
+func jsonString(s string) string {
+	b, _ := json.Marshal(s) // A string always marshals.
+	return string(b)
+}
+
 func pythonNonFinite(doc []byte) (string, bool) {
 	var b strings.Builder
 	found, inString := false, false
@@ -331,15 +339,15 @@ func pythonNonFinite(doc []byte) (string, bool) {
 			inString = true
 			b.WriteByte(c)
 		case bytes.HasPrefix(rest, []byte("NaN")):
-			b.WriteString(strconv.Quote(nanToken))
+			b.WriteString(nanJSON)
 			i += len("NaN") - 1
 			found = true
 		case bytes.HasPrefix(rest, []byte("-Infinity")):
-			b.WriteString(strconv.Quote(negInfToken))
+			b.WriteString(negInfJSON)
 			i += len("-Infinity") - 1
 			found = true
 		case bytes.HasPrefix(rest, []byte("Infinity")):
-			b.WriteString(strconv.Quote(infToken))
+			b.WriteString(infJSON)
 			i += len("Infinity") - 1
 			found = true
 		default:
