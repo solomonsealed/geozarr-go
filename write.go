@@ -32,7 +32,8 @@ type WriteOptions struct {
 	Consolidated *bool
 	// AppendDim is the dimension to append along.
 	AppendDim string
-	// Region maps dimensions to the [start, stop) range of them to write.
+	// Region maps dimensions to the [start, stop) range of them to write,
+	// with 0 <= start <= stop <= the existing length of the dimension.
 	Region map[string][2]int
 	// WriteEmptyChunks stores chunks holding only the fill value.
 	WriteEmptyChunks *bool
@@ -392,6 +393,12 @@ func (w *writer) openGroup(ctx context.Context) error {
 			if d == w.opts.AppendDim {
 				return fmt.Errorf("geozarr: cannot list the same dimension in both append_dim and region, got %s in both", d)
 			}
+			switch {
+			case r[0] < 0:
+				return fmt.Errorf("geozarr: region [%d, %d) of dimension %q starts at a negative index", r[0], r[1], d)
+			case r[1] < r[0]:
+				return fmt.Errorf("geozarr: region [%d, %d) of dimension %q ends before it starts", r[0], r[1], d)
+			}
 			w.region[d] = r
 		}
 		for _, v := range w.ds.Variables {
@@ -543,6 +550,9 @@ func (w *writer) encodeExisting(v *VariableSpec) (*encVar, error) {
 	for i, d := range old.Dims {
 		size := old.Shape[i]
 		if r, ok := w.region[d]; ok {
+			if uint64(r[1]) > size {
+				return nil, fmt.Errorf("geozarr: region [%d, %d) is out of bounds for dimension %q of length %d (variable %q)", r[0], r[1], d, size, v.Name)
+			}
 			size = uint64(r[1] - r[0])
 		}
 		if d != w.opts.AppendDim && size != ev.shape[i] {

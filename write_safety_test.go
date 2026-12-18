@@ -42,6 +42,24 @@ func snapshot(t *testing.T, s *zarr.MemoryStore) map[string]string {
 	return out
 }
 
+// changedKeys lists the keys whose bytes differ between two snapshots,
+// with those only in before marked "-".
+func changedKeys(before, after map[string]string) []string {
+	var changed []string
+	for k, v := range after {
+		if b, ok := before[k]; !ok || b != v {
+			changed = append(changed, k)
+		}
+	}
+	for k := range before {
+		if _, ok := after[k]; !ok {
+			changed = append(changed, "-"+k)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
 // values reads a variable of the group at path.
 func values(t *testing.T, s zarr.Store, path, name string) []float64 {
 	t.Helper()
@@ -95,6 +113,14 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 			{"new variable shorter than its dimension", ds(ints(t, "b", "x", 9)), geo.WriteOptions{Mode: "a"}, `dimension "x"`},
 			{"new variable longer than its dimension", ds(ints(t, "b", "x", 7, 8, 9)), geo.WriteOptions{Mode: "a"}, `dimension "x"`},
 			{"new variable in mode r+", ds(ints(t, "b", "x", 9)), geo.WriteOptions{Region: map[string][2]int{"x": {0, 1}}}, "non-pre-existing"},
+			{"region past the end, after one in range", ds(ints(t, "s", "y", 50), ints(t, "data", "x", 9, 10)), geo.WriteOptions{Region: map[string][2]int{"y": {0, 1}, "x": {1, 3}}},
+				`region [1, 3) is out of bounds for dimension "x" of length 2 (variable "data")`},
+			{"region past the end, mode a", ds(ints(t, "s", "y", 50), ints(t, "data", "x", 9, 10)), geo.WriteOptions{Mode: "a", Region: map[string][2]int{"y": {0, 1}, "x": {1, 3}}},
+				`region [1, 3) is out of bounds for dimension "x" of length 2 (variable "data")`},
+			{"region with a negative start", ds(ints(t, "s", "y", 50), ints(t, "data", "x", 9, 10)), geo.WriteOptions{Region: map[string][2]int{"y": {0, 1}, "x": {-1, 1}}},
+				`region [-1, 1) of dimension "x" starts at a negative index`},
+			{"region that ends before it starts", ds(ints(t, "s", "y", 50), ints(t, "data", "x", 9, 10)), geo.WriteOptions{Region: map[string][2]int{"y": {0, 1}, "x": {2, 0}}},
+				`region [2, 0) of dimension "x" ends before it starts`},
 		}
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("v%d/%s", format, tc.name), func(t *testing.T) {
@@ -113,7 +139,7 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 					t.Errorf("error %q, want one with %q", err, tc.want)
 				}
 				if after := snapshot(t, s); !maps.Equal(before, after) {
-					t.Errorf("store changed: keys %v, then %v", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+					t.Errorf("store changed: keys %v, then %v; changed %v", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)), changedKeys(before, after))
 				}
 				if got := values(t, s, "", "data"); !slices.Equal(got, []float64{7, 8}) {
 					t.Errorf("data reads %v", got)
@@ -145,6 +171,8 @@ func TestConsistentWrites(t *testing.T) {
 				map[string][]float64{"x": {1, 2, 3}, "data": {7, 8, 9}, "s": {6}}},
 			{"region without the coordinate", ds(ints(t, "data", "x", 70)), geo.WriteOptions{Region: map[string][2]int{"x": {0, 1}}},
 				map[string][]float64{"x": {1, 2}, "data": {70, 8}}},
+			{"region that ends at the end", ds(ints(t, "s", "y", 50), ints(t, "data", "x", 80)), geo.WriteOptions{Region: map[string][2]int{"y": {0, 1}, "x": {1, 2}}},
+				map[string][]float64{"x": {1, 2}, "data": {7, 80}, "s": {50}}},
 			{"new variable", ds(ints(t, "b", "x", 3, 4)), geo.WriteOptions{Mode: "a"},
 				map[string][]float64{"x": {1, 2}, "data": {7, 8}, "b": {3, 4}}},
 			{"new variable on a new dimension", ds(ints(t, "c", "z", 1, 2, 3)), geo.WriteOptions{Mode: "a"},
