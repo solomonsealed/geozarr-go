@@ -56,6 +56,21 @@ windows across tile boundaries and at the image edge, comparing raw samples,
 shape, EPSG code, transform, and nodata. The miniature Copernicus fixture in
 `TestCOG` runs in the offline replay.
 
+With the original PROJ grid files, `TestPublicVerticalGrids` compares
+GEOID18 and EGM2008 opened through `cogsrc` with pyproj's `vgridshift`.
+It reads bounded windows at four sites in the contiguous US, as well as
+Everest and the antimeridian for EGM2008, and checks forward and inverse
+heights. The files come from the [PROJ CDN](https://cdn.proj.org/) and
+are stored outside the checkout.
+
+```sh
+mkdir -p /tmp/proj-grids
+curl -fLo /tmp/proj-grids/us_noaa_g2018u0.tif https://cdn.proj.org/us_noaa_g2018u0.tif
+curl -fLo /tmp/proj-grids/us_nga_egm08_25.tif https://cdn.proj.org/us_nga_egm08_25.tif
+GEOZARR_GEOID_DIR=/tmp/proj-grids GEOZARR_PYTHON=.venv/bin/python \
+  go test ./consistency -run '^TestPublicVerticalGrids$' -v
+```
+
 Without `GEOZARR_PYTHON`, the tests replay recordings of Python's answers
 (`testdata/recordings`, 7 MB, keyed by a hash of each request) and of the
 stores Python wrote (`testdata/stores`), in a few seconds. Datasets Go writes

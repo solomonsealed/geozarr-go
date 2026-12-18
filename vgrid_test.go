@@ -162,13 +162,14 @@ func gtxValues(t *testing.T, path string) (lat0, lon0, dlat, dlon float64, rows,
 // gtxDataset writes a GTX file's grid as a dataset, with rows from the
 // north as GeoTIFF stores them and missing data as fill values, and opens
 // it.
-func gtxDataset(t *testing.T, path string) *geo.Dataset {
+func gtxDataset(t *testing.T, path string, longitudeOffset float64) *geo.Dataset {
 	t.Helper()
 	ctx := context.Background()
 	lat0, lon0, dlat, dlon, rows, cols, values := gtxValues(t, path)
 	if lon0 >= 180 {
 		lon0 -= 360
 	}
+	lon0 += longitudeOffset
 	lons := make([]float64, cols)
 	for i := range lons {
 		lons[i] = lon0 + float64(i)*dlon
@@ -221,7 +222,7 @@ func readGrid(t *testing.T, ds *geo.Dataset, opts *geo.VerticalGridOptions) *geo
 // A grid read from a dataset interpolates as PROJ does with the same grid
 // as a GTX file; windows of it too.
 func TestReadVerticalGrid(t *testing.T) {
-	regional := gtxDataset(t, "testdata/vgrid_regional.gtx")
+	regional := gtxDataset(t, "testdata/vgrid_regional.gtx", 0)
 	checkShift(t, "dataset", readGrid(t, regional, nil), regionalCases)
 
 	// The nodes around 124.7°W to 122.5°W, 24.4°N to 25.2°N.
@@ -238,13 +239,32 @@ func TestReadVerticalGrid(t *testing.T) {
 		t.Fatalf("%d cases in the window", len(inside))
 	}
 	checkShift(t, "window", w, inside)
+	// Regional grids such as GEOID18 use positive longitudes west of
+	// Greenwich. Window selection must recognize both representations,
+	// just as interpolation of a loaded grid does.
+	positive := gtxDataset(t, "testdata/vgrid_regional.gtx", 360)
+	w = readGrid(t, positive, box)
+	checkBounds(t, w.Grids[0], 235, 24.25, 238, 25.25)
+	checkShift(t, "positive longitude grid", w, inside)
+	w = readGrid(t, regional, &geo.VerticalGridOptions{West: 235.3, South: 24.4, East: 237.5, North: 25.2})
+	checkBounds(t, w.Grids[0], -125, 24.25, -122, 25.25)
+	checkShift(t, "positive longitude window", w, inside)
+
+	// A regional grid spanning the antimeridian only needs the nodes
+	// around that part of the grid.
+	crossing := gtxDataset(t, "testdata/vgrid_regional.gtx", 302)
+	w = readGrid(t, crossing, &geo.VerticalGridOptions{West: 179.1, South: 24.4, East: -179.1, North: 25.2})
+	checkBounds(t, w.Grids[0], 179, 24.25, 181, 25.25)
+	c := regionalCases[3]
+	c.lon += 302 - 360
+	checkShift(t, "regional seam", w, []vgridCase{c})
 	if _, err := geo.ReadVerticalGrid(context.Background(), regional, "geoid", &geo.VerticalGridOptions{West: 10, South: 10, East: 11, North: 11}); !errors.Is(err, geo.ErrOutsideDomain) {
 		t.Errorf("window outside the grid: %v", err)
 	}
 
 	// Windows of a global grid: within it, and across its seam, where
 	// every column is read.
-	global := gtxDataset(t, "testdata/vgrid_global.gtx")
+	global := gtxDataset(t, "testdata/vgrid_global.gtx", 0)
 	checkShift(t, "global dataset", readGrid(t, global, nil), globalCases)
 	w = readGrid(t, global, &geo.VerticalGridOptions{West: -40, South: 0, East: 5, North: 20})
 	checkBounds(t, w.Grids[0], -60, -30, 30, 30)

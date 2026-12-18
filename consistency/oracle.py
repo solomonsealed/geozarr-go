@@ -1201,6 +1201,25 @@ def op_cog_window(req):
             }
 
 
+@op
+def op_vertical_grid_shift(req):
+    """Shift heights in both directions with a specific local PROJ grid."""
+    import pyproj
+
+    transformer = pyproj.Transformer.from_pipeline(
+        f'+proj=vgridshift +grids="{req["path"]}" +multiplier=1'
+    )
+    points = req["points"]
+    return {
+        "forward": [transformer.transform(*p, errcheck=True)[2] for p in points],
+        "inverse": [
+            transformer.transform(*p, direction=pyproj.enums.TransformDirection.INVERSE, errcheck=True)[2]
+            for p in points
+        ],
+        "proj": pyproj.proj_version_str,
+    }
+
+
 # ---------------------------------------------------------------------------
 
 

@@ -96,6 +96,8 @@ func ReadGTX(r io.Reader) (*VerticalGrid, error) {
 type VerticalGridOptions struct {
 	// West, South, East and North (degrees), unless all are 0, limit the
 	// grid read to the nodes that points within them interpolate between.
+	// Longitudes may use either the -180–180 or 0–360 convention, regardless
+	// of the grid's longitudes. An east below west crosses the longitude seam.
 	West, South, East, North float64
 }
 
@@ -159,6 +161,7 @@ func nodesWindow(b *VerticalGridOptions, lon0, lat0, dlon, dlat float64, width, 
 	}
 	west, east := b.West, b.East
 	global := math.Abs(dlon)*float64(width) >= 360-1e-8
+	var w Window
 	if global {
 		// A global grid: the box's longitudes from the grid's first, or
 		// all of them across its seam.
@@ -168,13 +171,26 @@ func nodesWindow(b *VerticalGridOptions, lon0, lat0, dlon, dlat float64, width, 
 		if east < west || b.East-b.West >= 360 {
 			west, east = first, first+360
 		}
-	}
-	var w Window
-	w.ColStart, w.ColStop = span(west, east, lon0, dlon, width)
-	if global && (w.ColStart == 0 || w.ColStop == width) {
-		// Points between the last node and the first interpolate across
-		// the seam.
-		w.ColStart, w.ColStop = 0, width
+		w.ColStart, w.ColStop = span(west, east, lon0, dlon, width)
+		if w.ColStart == 0 || w.ColStop == width {
+			// Points between the last node and the first interpolate across
+			// the seam.
+			w.ColStart, w.ColStop = 0, width
+		}
+	} else {
+		// A regional grid can use either longitude convention too. Check
+		// each equivalent interval, just as contains and value allow a
+		// point's longitude to be shifted by 360°.
+		if east < west {
+			east += 360
+		}
+		w.ColStart = width
+		for _, shift := range []float64{-360, 0, 360} {
+			start, stop := span(west+shift, east+shift, lon0, dlon, width)
+			if start < stop {
+				w.ColStart, w.ColStop = min(w.ColStart, start), max(w.ColStop, stop)
+			}
+		}
 	}
 	w.RowStart, w.RowStop = span(b.South, b.North, lat0, dlat, height)
 	return w
