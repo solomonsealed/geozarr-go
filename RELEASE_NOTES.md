@@ -46,8 +46,16 @@ The release requires Go 1.26 and the published provider versions
 [icechunk-go v0.3.0](https://github.com/solomonsealed/icechunk-go/releases/tag/v0.3.0),
 and [geotiff-go v0.1.0](https://github.com/solomonsealed/geotiff-go/releases/tag/v0.1.0).
 
-On the final dependency commit, run the offline checks and the live reference
-suite on arm64 macOS with a fresh virtual environment built from
+The CI workflow's optional manual release check runs the full live suite
+on hosted arm64 macOS, including all three public-data comparisons and
+checksummed PROJ grids. Dispatch it on the final commit's branch.
+
+```sh
+gh workflow run ci.yml --ref main -f release_check=true
+```
+
+The same offline checks and live reference suite can run locally on arm64 macOS
+with a fresh virtual environment built from
 `consistency/requirements.txt`. Download the two original PROJ grids into
 `/tmp/proj-grids` using the instructions in the
 [consistency guide](consistency/README.md#running).

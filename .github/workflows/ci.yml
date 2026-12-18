@@ -14,6 +14,11 @@ on:
     - cron: "43 3 * * *"
   # By hand, from the Actions tab or `gh workflow run ci`, on any branch.
   workflow_dispatch:
+    inputs:
+      release_check:
+        description: Include the public Icechunk, Copernicus COG and original PROJ grid comparisons
+        type: boolean
+        default: false
 
 # A newer push to a pull request cancels the run it supersedes; every
 # commit to main is tested.
@@ -67,13 +72,40 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m venv .venv && .venv/bin/pip install -r consistency/requirements.txt
+      - name: Prepare checksummed PROJ grids for the release check
+        if: github.event_name == 'workflow_dispatch' && inputs.release_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          grid_dir=$(mktemp -d "$RUNNER_TEMP/geozarr-proj.XXXXXX")
+          while read -r _ grid; do
+            curl --fail --location --retry 2 --retry-max-time 120 --max-time 120 \
+              -o "$grid_dir/$grid" "https://cdn.proj.org/$grid"
+          done < consistency/proj-grids.sha256
+          (
+            cd "$grid_dir"
+            shasum -a 256 -c "$GITHUB_WORKSPACE/consistency/proj-grids.sha256"
+          )
+          {
+            echo GEOZARR_ICECHUNK_LIVE=1
+            echo GEOZARR_COG_LIVE=1
+            echo "GEOZARR_GEOID_DIR=$grid_dir"
+          } >> "$GITHUB_ENV"
       - name: Compare against the live Python stack
         id: compare
         shell: bash
         env:
           GEOZARR_PYTHON: .venv/bin/python
+          RELEASE_CHECK: ${{ github.event_name == 'workflow_dispatch' && inputs.release_check }}
         run: |
           set -o pipefail
+          test_args=(-count=1 -v)
+          if [[ "$RELEASE_CHECK" == true ]]; then
+            export GOWORK=off
+            test_args+=(-timeout 30m)
+          fi
           {
             printf 'Input revision %s\n' "$GITHUB_SHA"
             uname -sm
@@ -81,13 +113,28 @@ jobs:
             "$GEOZARR_PYTHON" --version
             printf '%s\n' '{"op":"versions"}' | "$GEOZARR_PYTHON" -I consistency/oracle.py
             printf '%s\n' 'Random cases use the recorded per-test seeds.'
-            go test ./consistency/ -count=1 -v
+            if [[ "$RELEASE_CHECK" == true ]]; then
+              printf '%s\n' 'Public-data release verification'
+              go list -m github.com/solomonsealed/{zarr-go,icechunk-go,geotiff-go}
+              cat consistency/proj-grids.sha256
+            fi
+            go test ./consistency/ "${test_args[@]}"
           } 2>&1 | tee consistency.log
+          if [[ "$RELEASE_CHECK" == true ]]; then
+            # A skipped opt-in test must not count as a release check.
+            for test_name in TestOracleVersions TestPublicIcechunk TestPublicCOG TestPublicVerticalGrids; do
+              if ! grep -qE "^--- PASS: $test_name \\(" consistency.log; then
+                echo "::error::Release comparison did not pass $test_name"
+                exit 1
+              fi
+            done
+          fi
       - name: Summarize the live comparison
         if: always()
         shell: bash
         env:
           COMPARISON_OUTCOME: ${{ steps.compare.outcome }}
+          RELEASE_CHECK: ${{ github.event_name == 'workflow_dispatch' && inputs.release_check }}
         run: |
           {
             printf '%s\n\n' '## Live GeoZarr comparison'
@@ -97,6 +144,9 @@ jobs:
               printf 'Result: %s\n\n' "$COMPARISON_OUTCOME"
               printf '%s\n' '```'
               grep -E '^consistency \(live\):|^--- FAIL|^FAIL' consistency.log || true
+              if [[ "$RELEASE_CHECK" == true ]]; then
+                grep -E '^Input revision |^Darwin arm64$|^go version |^Python |comparing against map\[|^github.com/solomonsealed/|^--- (PASS|SKIP): Test(OracleVersions|PublicIcechunk|PublicCOG|PublicVerticalGrids) \(' consistency.log || true
+              fi
               printf '%s\n' '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"

@@ -61,15 +61,24 @@ GEOID18 and EGM2008 opened through `cogsrc` with pyproj's `vgridshift`.
 It reads bounded windows at four sites in the contiguous US, as well as
 Everest and the antimeridian for EGM2008, and checks forward and inverse
 heights. The files come from the [PROJ CDN](https://cdn.proj.org/) and
-are stored outside the checkout.
+are stored outside the checkout. The SHA-256 manifest records their
+digests from the [PROJ file catalog](https://cdn.proj.org/files.geojson).
 
 ```sh
 mkdir -p /tmp/proj-grids
 curl -fLo /tmp/proj-grids/us_noaa_g2018u0.tif https://cdn.proj.org/us_noaa_g2018u0.tif
 curl -fLo /tmp/proj-grids/us_nga_egm08_25.tif https://cdn.proj.org/us_nga_egm08_25.tif
+grid_manifest="$PWD/consistency/proj-grids.sha256"
+(cd /tmp/proj-grids && shasum -a 256 -c "$grid_manifest")
 GEOZARR_GEOID_DIR=/tmp/proj-grids GEOZARR_PYTHON=.venv/bin/python \
   go test ./consistency -run '^TestPublicVerticalGrids$' -v
 ```
+
+For release verification on hosted arm64 macOS, manually dispatch the CI
+workflow with `release_check=true`. It runs the full live suite with all
+three public-data comparisons enabled and verifies the original grids
+against the manifest. Keep the summary and the `live-geozarr-comparison`
+artifact, which records the actual revision and library versions.
 
 Without `GEOZARR_PYTHON`, the tests replay recordings of Python's answers
 (`testdata/recordings`, 7 MB, keyed by a hash of each request) and of the
