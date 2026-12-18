@@ -1,8 +1,10 @@
 package geozarr
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -174,5 +176,110 @@ func TestFillBisects(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Copies of one datetime coordinate stored in different datetime64 units
+// (a native datetime64 Zarr array passes through CF decoding in its own
+// unit) select the same positions, as pandas compares times across units.
+func TestDatetimeIndexUnits(t *testing.T) {
+	day := func(d int, after time.Duration) time.Time {
+		return time.Date(2000, 1, d, 0, 0, 0, 0, time.UTC).Add(after)
+	}
+	cases := []struct {
+		name  string
+		label any
+		opts  SelOptions
+		want  zarr.DimSelector // nil: not found
+	}{
+		{"time.Time", day(2, 0), SelOptions{}, zarr.Index(1)},
+		{"date string", "2000-01-02", SelOptions{}, zarr.Index(1)},
+		{"Date", Date{Year: 2000, Month: 1, Day: 2, Calendar: "standard"}, SelOptions{}, zarr.Index(1)},
+		{"a nanosecond off", day(2, time.Nanosecond), SelOptions{}, nil},
+		{"list", []time.Time{day(3, 0), day(1, 0)}, SelOptions{}, zarr.Indices(2, 0)},
+		{"nearest", day(1, 5*time.Hour), SelOptions{Method: "nearest"}, zarr.Index(0)},
+		{"nearest after noon", day(1, 13*time.Hour), SelOptions{Method: "nearest"}, zarr.Index(1)},
+		{"nearest within tolerance", day(1, 5*time.Hour), SelOptions{Method: "nearest", Tolerance: 6 * time.Hour}, zarr.Index(0)},
+		{"nearest beyond tolerance", day(1, 5*time.Hour), SelOptions{Method: "nearest", Tolerance: 4 * time.Hour}, nil},
+		{"pad", day(2, 23*time.Hour), SelOptions{Method: "pad"}, zarr.Index(1)},
+		{"backfill", day(1, time.Hour), SelOptions{Method: "backfill"}, zarr.Index(1)},
+		{"month string", "2000-01", SelOptions{}, zarr.Slice(0, 3)},
+		{"slice of date strings", LabelSlice{Start: "2000-01-02"}, SelOptions{}, zarr.SliceStep(1, 3, 1)},
+		{"slice of times", LabelSlice{Start: day(1, time.Hour), Stop: day(3, 0)}, SelOptions{}, zarr.SliceStep(1, 3, 1)},
+	}
+	for _, dt := range []zarr.DataType{
+		zarr.Datetime64("ns", 1), zarr.Datetime64("us", 1), zarr.Datetime64("ms", 1), zarr.Datetime64("s", 1),
+		zarr.Datetime64("m", 1), zarr.Datetime64("h", 1), zarr.Datetime64("D", 1), zarr.Datetime64("h", 6),
+	} {
+		a, err := zarr.FromValues([]uint64{3}, dt, []time.Time{day(1, 0), day(2, 0), day(3, 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ix, err := NewIndex("time", &Data{Values: a})
+		if err != nil {
+			t.Fatalf("%s: %v", NumPyType(dt), err)
+		}
+		for _, c := range cases {
+			got, err := ix.sel(c.label, c.opts)
+			switch {
+			case c.want == nil:
+				if !errors.Is(err, ErrNotFound) {
+					t.Errorf("%s %s: selector %v, error %v; want ErrNotFound", NumPyType(dt), c.name, got, err)
+				}
+			case err != nil:
+				t.Errorf("%s %s: %v", NumPyType(dt), c.name, err)
+			case !reflect.DeepEqual(got, c.want):
+				t.Errorf("%s %s: selector %v, want %v", NumPyType(dt), c.name, got, c.want)
+			}
+		}
+	}
+}
+
+// A datetime64 index in a calendar unit selects by the instants its
+// values start at, keeps NaT, and refuses values beyond datetime64[ns].
+func TestDatetimeIndexOtherUnits(t *testing.T) {
+	month := func(m int) time.Time { return time.Date(2000, time.Month(m), 1, 0, 0, 0, 0, time.UTC) }
+	a, err := zarr.FromValues([]uint64{3}, zarr.Datetime64("M", 1), []time.Time{month(1), month(2), month(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix, err := NewIndex("time", &Data{Values: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		label any
+		want  zarr.DimSelector
+	}{
+		{month(2), zarr.Index(1)},
+		{"2000-02-01", zarr.Index(1)},
+		{"2000-02", zarr.Slice(1, 2)},
+	} {
+		if got, err := ix.sel(c.label, SelOptions{}); err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("datetime64[M] %v: selector %v, error %v; want %v", c.label, got, err, c.want)
+		}
+	}
+
+	a, err = zarr.FromValues([]uint64{3}, zarr.Datetime64("s", 1), []any{month(1), int64(nat), month(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ix, err = NewIndex("time", &Data{Values: a}); err != nil {
+		t.Fatal(err)
+	}
+	if ix.i[1] != nat {
+		t.Errorf("NaT became %d", ix.i[1])
+	}
+	if got, err := ix.sel(month(3), SelOptions{}); err != nil || got != zarr.Index(2) {
+		t.Errorf("datetime64[s] with NaT: selector %v, error %v; want 2", got, err)
+	}
+
+	far := time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC)
+	a, err = zarr.FromValues([]uint64{2}, zarr.Datetime64("s", 1), []time.Time{month(1), far})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewIndex("time", &Data{Values: a}); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("datetime64[s] in the year 3000: error %v; want ErrUnsupported", err)
 	}
 }
