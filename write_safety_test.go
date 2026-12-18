@@ -111,6 +111,10 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 			{"append without the coordinate, mode a-", ds(ints(t, "data", "x", 9)), geo.WriteOptions{Mode: "a-", AppendDim: "x"}, `dimension "x"`},
 			{"append without a data variable", ds(ints(t, "x", "x", 3)), geo.WriteOptions{AppendDim: "x"}, `dimension "x"`},
 			{"new variable shorter than its dimension", ds(ints(t, "b", "x", 9)), geo.WriteOptions{Mode: "a"}, `dimension "x"`},
+			{"new variable named as a subgroup", ds(ints(t, "s", "y", 50), ints(t, "sub", "y", 1)), geo.WriteOptions{Mode: "a"}, `node exists: "sub" (variable "sub")`},
+			{"new variable named as a subgroup, after another", ds(ints(t, "b", "x", 3, 4), ints(t, "sub", "x", 1, 2)), geo.WriteOptions{Mode: "a"}, `node exists: "sub" (variable "sub")`},
+			{"new variable named as a subgroup, mode a-", ds(ints(t, "b", "x", 3, 4), ints(t, "sub", "x", 1, 2)), geo.WriteOptions{Mode: "a-"}, `node exists: "sub" (variable "sub")`},
+			{"new variable named as a subgroup, append", ds(ints(t, "x", "x", 3), ints(t, "data", "x", 9), ints(t, "sub", "y", 1)), geo.WriteOptions{AppendDim: "x"}, `node exists: "sub" (variable "sub")`},
 			{"new variable longer than its dimension", ds(ints(t, "b", "x", 7, 8, 9)), geo.WriteOptions{Mode: "a"}, `dimension "x"`},
 			{"new variable in mode r+", ds(ints(t, "b", "x", 9)), geo.WriteOptions{Region: map[string][2]int{"x": {0, 1}}}, "non-pre-existing"},
 			{"region past the end, after one in range", ds(ints(t, "s", "y", 50), ints(t, "data", "x", 9, 10)), geo.WriteOptions{Region: map[string][2]int{"y": {0, 1}, "x": {1, 3}}},
@@ -127,6 +131,11 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 				s := zarr.NewMemoryStore()
 				original := ds(ints(t, "x", "x", 1, 2), ints(t, "data", "x", 7, 8), ints(t, "s", "y", 5))
 				if err := geo.Write(ctx, s, "", original, &geo.WriteOptions{ZarrFormat: format}); err != nil {
+					t.Fatal(err)
+				}
+				// A subgroup, which a new variable cannot replace, and whose
+				// entries in the root's consolidated metadata must stay.
+				if err := geo.Write(ctx, s, "sub", ds(ints(t, "q", "q", 1)), &geo.WriteOptions{ZarrFormat: format}); err != nil {
 					t.Fatal(err)
 				}
 				before := snapshot(t, s)
