@@ -1,6 +1,7 @@
 package geozarr
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -324,20 +325,20 @@ func pythonNonFinite(doc []byte) (string, bool) {
 			}
 			continue
 		}
-		rest := string(doc[i:])
+		rest := doc[i:] // string(doc[i:]) would copy the rest at every byte
 		switch {
 		case c == '"':
 			inString = true
 			b.WriteByte(c)
-		case strings.HasPrefix(rest, "NaN"):
+		case bytes.HasPrefix(rest, []byte("NaN")):
 			b.WriteString(strconv.Quote(nanToken))
 			i += len("NaN") - 1
 			found = true
-		case strings.HasPrefix(rest, "-Infinity"):
+		case bytes.HasPrefix(rest, []byte("-Infinity")):
 			b.WriteString(strconv.Quote(negInfToken))
 			i += len("-Infinity") - 1
 			found = true
-		case strings.HasPrefix(rest, "Infinity"):
+		case bytes.HasPrefix(rest, []byte("Infinity")):
 			b.WriteString(strconv.Quote(infToken))
 			i += len("Infinity") - 1
 			found = true

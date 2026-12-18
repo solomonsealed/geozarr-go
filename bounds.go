@@ -24,20 +24,7 @@ func sameCRS(a, b *CRS) bool {
 
 // lonLat reports whether a CRS has longitude and latitude coordinates
 // (GDAL's IsGeographic, which includes rotated ones).
-func (c *CRS) lonLat() bool { return c.IsGeographic() || c.IsRotated() }
-
-// TransformCoords transforms coordinates from one CRS to another, through
-// their geographic coordinates (without datum shifts: see NewTransformer).
-func TransformCoords(from, to *CRS, x, y float64) (float64, float64, error) {
-	if sameCRS(from, to) {
-		return x, y, nil
-	}
-	lon, lat, err := from.Inverse(x, y)
-	if err != nil {
-		return 0, 0, err
-	}
-	return to.Forward(lon, lat)
-}
+func lonLat(c *CRS) bool { return c.IsGeographic() || c.IsRotated() }
 
 // TransformBounds transforms the box [xmin, xmax] × [ymin, ymax] from one
 // CRS to another, returning the box that contains it, as GDAL's
@@ -52,7 +39,7 @@ func TransformBounds(from, to *CRS, xmin, ymin, xmax, ymax float64, densifyPts i
 	if densifyPts < 0 || densifyPts > 10000 {
 		return 0, 0, 0, 0, fmt.Errorf("geozarr: densify_pts must be between 0-10000")
 	}
-	degreeInput, degreeOutput := from.lonLat(), to.lonLat()
+	degreeInput, degreeOutput := lonLat(from), lonLat(to)
 	if degreeOutput && densifyPts < 2 {
 		return 0, 0, 0, 0, fmt.Errorf("geozarr: densify_pts must be at least 2 if the output is geographic")
 	}
@@ -106,7 +93,7 @@ func TransformBounds(from, to *CRS, xmin, ymin, xmax, ymax float64, densifyPts i
 	case !degreeOutput:
 		oxmin, oxmax = simpleMin(xs, ok), simpleMax(xs, ok)
 		oymin, oymax = simpleMin(ys, ok), simpleMax(ys, ok)
-		oxmin, oymin, oxmax, oymax = to.extendToPolesAndAntimeridian(from, xmin, ymin, xmax, ymax, oxmin, oymin, oxmax, oymax)
+		oxmin, oymin, oxmax, oymax = extendToPolesAndAntimeridian(to, from, xmin, ymin, xmax, ymax, oxmin, oymin, oxmax, oymax)
 	case north:
 		oxmin, oymin, oxmax, oymax = -180, simpleMin(ys, ok), 180, 90
 	case south:
@@ -125,9 +112,9 @@ func TransformBounds(from, to *CRS, xmin, ymin, xmax, ymax float64, densifyPts i
 // of the box (in from) with the points at the poles on c's central
 // meridian, and 180° from it at its latitude of origin and those poles,
 // that the box contains, as GDAL does.
-func (c *CRS) extendToPolesAndAntimeridian(from *CRS, xmin, ymin, xmax, ymax, oxmin, oymin, oxmax, oymax float64) (float64, float64, float64, float64) {
-	base := &CRS{ell: c.ell, rf: c.rf, projName: "longlat", toMeter: 1}
-	lon0, lat0, merc1SP := c.gdalOrigin()
+func extendToPolesAndAntimeridian(c, from *CRS, xmin, ymin, xmax, ymax, oxmin, oymin, oxmax, oymax float64) (float64, float64, float64, float64) {
+	base := c.Geographic()
+	lon0, lat0, merc1SP := gdalOrigin(c)
 	include := func(lon, lat float64) bool {
 		x, y, err := TransformCoords(base, from, lon, lat)
 		if err != nil || !(x >= xmin && y >= ymin && x <= xmax && y <= ymax) {
@@ -170,9 +157,9 @@ func (c *CRS) extendToPolesAndAntimeridian(from *CRS, xmin, ymin, xmax, ymax, ox
 // reads from the WKT1 of a projected CRS (GetNormProjParm, with its
 // longitude_of_center and latitude_of_center aliases), and whether its
 // projection is Mercator_1SP.
-func (c *CRS) gdalOrigin() (lon0, lat0 float64, merc1SP bool) {
-	p := c.params
-	switch c.projName {
+func gdalOrigin(c *CRS) (lon0, lat0 float64, merc1SP bool) {
+	name, p := c.Projection()
+	switch name {
 	case "utm":
 		return 6*p["zone"] - 183, 0, false
 	case "merc":

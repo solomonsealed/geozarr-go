@@ -2,8 +2,13 @@ package geozarr
 
 import (
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"weak"
+
+	geodesy "github.com/solomonsealed/geodesy-go"
 )
 
 // CF grid mappings (https://cfconventions.org, section 5.6), read as
@@ -31,19 +36,41 @@ func CRSFromCF(attrs map[string]any) (*CRS, error) {
 		return nil, err
 	}
 	if d, ok := attrs["horizontal_datum_name"].(string); ok && d != "undefined" && d != "unknown" {
-		c.Datum = datumName(d, false)
+		c.Datum = geodesy.DatumName(d)
 	}
-	c.cf = attrs
+	rememberCF(c, attrs)
 	return c, nil
 }
 
-// crsFromCFParams reads a grid mapping's grid_mapping_name and parameters.
+// cfMade holds, by weak pointer, the grid mapping attributes CRSFromCF
+// made a CRS from, which WriteCRS writes it with: geodesy.CRS has no field
+// for them. An entry goes when its CRS is garbage collected.
+var cfMade sync.Map // weak.Pointer[CRS] -> map[string]any
+
+// rememberCF records that CRSFromCF made c from attrs.
+func rememberCF(c *CRS, attrs map[string]any) {
+	k := weak.Make(c)
+	cfMade.Store(k, attrs)
+	runtime.AddCleanup(c, func(k weak.Pointer[CRS]) { cfMade.Delete(k) }, k)
+}
+
+// cfOf returns the grid mapping attributes CRSFromCF made c from, or nil
+// if it did not make c (a copy of such a CRS included).
+func cfOf(c *CRS) map[string]any {
+	if v, ok := cfMade.Load(weak.Make(c)); ok {
+		return v.(map[string]any)
+	}
+	return nil
+}
+
+// crsFromCFParams reads a grid mapping's grid_mapping_name and parameters
+// as the PROJJSON of the CRS pyproj builds from them.
 func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 	gm, ok := attrs["grid_mapping_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("geozarr: CF projection parameters missing 'grid_mapping_name'")
 	}
-	ell, rf, err := cfEllipsoid(attrs)
+	base, err := cfGeographic(attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +89,7 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 	}
 	switch gm {
 	case "latitude_longitude":
-		return newCRS("longlat", ell, rf, nil, nil, 1)
+		return geodesy.CRSFromPROJJSON(base)
 	case "rotated_latitude_longitude":
 		lat, err := need("grid_north_pole_latitude")
 		if err != nil {
@@ -76,14 +103,25 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 		if err != nil {
 			return nil, err
 		}
-		return newCRS("ob_tran", ell, rf, map[string]float64{"o_lat_p": lat, "o_lon_p": np, "lon_0": 180 + lon}, map[string]string{"o_proj": "longlat"}, 1)
+		return geodesy.CRSFromPROJJSON(map[string]any{
+			"type":     "DerivedGeographicCRS",
+			"base_crs": base,
+			"conversion": map[string]any{
+				"method": map[string]any{"name": "Pole rotation (netCDF CF convention)"},
+				"parameters": []any{
+					cfConvParam{name: "Grid north pole latitude (netCDF CF convention)", value: lat, unit: "degree"}.projjson(),
+					cfConvParam{name: "Grid north pole longitude (netCDF CF convention)", value: lon, unit: "degree"}.projjson(),
+					cfConvParam{name: "North pole grid longitude (netCDF CF convention)", value: np, unit: "degree"}.projjson(),
+				},
+			},
+		})
 	}
 
 	// Projected: build the conversion pyproj builds, then map it to PROJ
 	// parameters as for WKT.
 	var code int
 	var name string
-	var values []paramValue
+	var values []cfConvParam
 	add := func(epsg int, pname string, k string, def float64, required bool) error {
 		var v float64
 		var err error
@@ -95,7 +133,7 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 		if err != nil {
 			return err
 		}
-		values = append(values, paramValue{code: epsg, name: pname, value: v, unit: unitOf(epsg)})
+		values = append(values, cfConvParam{code: epsg, name: pname, value: v, unit: unitOf(epsg)})
 		return nil
 	}
 	falseOrigin := func(e, n int) error {
@@ -112,7 +150,7 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 			return nil, err
 		}
 		code = 9822
-		values = append(values, paramValue{code: 8823, value: sp1, unit: degToRad}, paramValue{code: 8824, value: sp2, unit: degToRad})
+		values = append(values, cfConvParam{code: 8823, value: sp1, unit: "degree"}, cfConvParam{code: 8824, value: sp2, unit: "degree"})
 		errs = append(errs, add(8821, "", "latitude_of_projection_origin", 0, false), add(8822, "", "longitude_of_central_meridian", 0, false), falseOrigin(8826, 8827))
 	case "geostationary":
 		sweep, ok := attrs["sweep_angle_axis"].(string)
@@ -149,11 +187,11 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 		}
 		if _, two := attrs["standard_parallel"].([]any); two || strings.Contains(fmt.Sprint(attrs["standard_parallel"]), ",") {
 			code = 9802
-			values = append(values, paramValue{code: 8823, value: sp1, unit: degToRad}, paramValue{code: 8824, value: sp2, unit: degToRad})
+			values = append(values, cfConvParam{code: 8823, value: sp1, unit: "degree"}, cfConvParam{code: 8824, value: sp2, unit: "degree"})
 			errs = append(errs, add(8821, "", "latitude_of_projection_origin", 0, false), add(8822, "", "longitude_of_central_meridian", 0, false), falseOrigin(8826, 8827))
 		} else {
 			code = 9801
-			values = append(values, paramValue{code: 8801, value: sp1, unit: degToRad}, paramValue{code: 8805, value: 1, unit: 1})
+			values = append(values, cfConvParam{code: 8801, value: sp1, unit: "degree"}, cfConvParam{code: 8805, value: 1, unit: "unity"})
 			errs = append(errs, add(8802, "", "longitude_of_central_meridian", 0, false), falseOrigin(8806, 8807))
 		}
 	case "lambert_cylindrical_equal_area":
@@ -197,25 +235,49 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 			return nil, err
 		}
 	}
-	m := findMethod(code, name)
-	if m == nil {
-		return nil, fmt.Errorf("%w: CF grid mapping %q", ErrUnsupported, gm)
+	method := map[string]any{"name": name}
+	if code != 0 {
+		method["id"] = map[string]any{"authority": "EPSG", "code": strconv.Itoa(code)}
 	}
-	proj, params, strs, err := projParamsOf(m, values, degToRad, 1)
-	if err != nil {
-		return nil, err
+	params := make([]any, len(values))
+	for i, v := range values {
+		params[i] = v.projjson()
 	}
-	return newCRSWithAux(proj, ell, rf, params, strs, 1)
+	return geodesy.CRSFromPROJJSON(map[string]any{
+		"type":       "ProjectedCRS",
+		"base_crs":   base,
+		"conversion": map[string]any{"method": method, "parameters": params},
+	})
+}
+
+// A cfConvParam is a parameter of the conversion pyproj builds from a grid
+// mapping: its EPSG code (0 if none), name and value, in unit.
+type cfConvParam struct {
+	code  int
+	name  string
+	value float64
+	unit  string
+}
+
+// projjson returns the parameter as PROJJSON.
+func (p cfConvParam) projjson() map[string]any {
+	m := map[string]any{"name": p.name, "value": p.value, "unit": p.unit}
+	if p.code != 0 {
+		m["id"] = map[string]any{"authority": "EPSG", "code": strconv.Itoa(p.code)}
+	}
+	return m
 }
 
 // unitOf is the unit of a parameter, by its EPSG code: degrees for
-// angles, metres (or none) otherwise.
-func unitOf(epsg int) float64 {
+// angles, unity for scale factors, metres otherwise.
+func unitOf(epsg int) string {
 	switch epsg {
 	case 8801, 8802, 8821, 8822, 8823, 8824, 8832, 8833:
-		return degToRad
+		return "degree"
+	case 8805:
+		return "unity"
 	}
-	return 1
+	return "metre"
 }
 
 // cfNumber reads a numeric CF attribute (a number, or a string Python
@@ -265,16 +327,32 @@ func cfParallels(attrs map[string]any) (float64, float64, error) {
 	return a, 0, err
 }
 
-// cfEllipsoid reads the ellipsoid of a CF grid mapping as pyproj does: a
-// known horizontal_datum_name's, else the one semi_major_axis,
-// semi_minor_axis, inverse_flattening or earth_radius give, else a known
-// reference_ellipsoid_name's, else WGS 84.
-func cfEllipsoid(attrs map[string]any) (ellipsoidParams, float64, error) {
+// cfGeographic returns the PROJJSON of the geographic CRS of a CF grid
+// mapping, as pyproj builds it: its ellipsoid and prime meridian.
+func cfGeographic(attrs map[string]any) (map[string]any, error) {
+	ell, err := cfEllipsoid(attrs)
+	if err != nil {
+		return nil, err
+	}
+	datum := map[string]any{"type": "GeodeticReferenceFrame", "ellipsoid": ell}
+	pm, err := cfPrimeMeridian(attrs)
+	if err != nil {
+		return nil, err
+	}
+	if pm != nil {
+		datum["prime_meridian"] = pm
+	}
+	return map[string]any{"type": "GeographicCRS", "datum": datum}, nil
+}
+
+// cfEllipsoid reads the ellipsoid of a CF grid mapping as pyproj does, as
+// a PROJJSON ellipsoid: a known horizontal_datum_name's, else the one
+// semi_major_axis, semi_minor_axis, inverse_flattening or earth_radius
+// give, else a known reference_ellipsoid_name's, else WGS 84.
+func cfEllipsoid(attrs map[string]any) (map[string]any, error) {
 	if d, ok := attrs["horizontal_datum_name"].(string); ok && d != "" && d != "undefined" && d != "unknown" {
 		if e, ok := cfDatums[normName(d)]; ok {
-			def := namedEllipsoids[e]
-			ell, rf := ellipsoidFromDef(def[0], def[1], 0, def[2])
-			return ell, rf, nil
+			return namedEllipsoid(e), nil
 		}
 	}
 	e := map[string]any{}
@@ -282,31 +360,84 @@ func cfEllipsoid(attrs map[string]any) (ellipsoidParams, float64, error) {
 		if v, ok := attrs[cf]; ok && v != nil {
 			f, err := cfNumber(cf, v)
 			if err != nil {
-				return ellipsoidParams{}, 0, err
+				return nil, err
 			}
 			e[pj] = f
 		}
 	}
 	if len(e) > 0 {
-		ell, rf, err := ellipsoidOf(e)
+		// geodesy-go reads the ellipsoid as PROJ does, or refuses it.
+		_, err := geodesy.CRSFromPROJJSON(map[string]any{"type": "GeographicCRS", "datum": map[string]any{"ellipsoid": e}})
 		if err == nil {
-			return ell, rf, nil
+			return e, nil
 		}
 		if n, ok := attrs["reference_ellipsoid_name"].(string); !ok || n == "" || n == "undefined" || n == "unknown" {
-			return ellipsoidParams{}, 0, err
+			return nil, err
 		}
 	}
 	if n, ok := attrs["reference_ellipsoid_name"].(string); ok && n != "" && n != "undefined" && n != "unknown" {
 		if key, ok := cfEllipsoids[normName(n)]; ok {
-			def := namedEllipsoids[key]
-			ell, rf := ellipsoidFromDef(def[0], def[1], 0, def[2])
-			return ell, rf, nil
+			return namedEllipsoid(key), nil
 		}
-		return ellipsoidParams{}, 0, fmt.Errorf("%w: reference_ellipsoid_name %q", ErrUnsupported, n)
+		return nil, fmt.Errorf("%w: reference_ellipsoid_name %q", ErrUnsupported, n)
 	}
-	def := namedEllipsoids["WGS84"]
-	ell, rf := ellipsoidFromDef(def[0], def[1], 0, 0)
-	return ell, rf, nil
+	return namedEllipsoid("WGS84"), nil
+}
+
+// namedEllipsoid returns the PROJJSON of one of PROJ's ellipsoids, by its
+// +ellps name, as PROJ defines it: by its inverse flattening or, if it has
+// none, its semi-minor axis.
+func namedEllipsoid(name string) map[string]any {
+	a, rf, b, _ := geodesy.NamedEllipsoid(name)
+	if rf == 0 && b != 0 {
+		return map[string]any{"semi_major_axis": a, "semi_minor_axis": b}
+	}
+	return map[string]any{"semi_major_axis": a, "inverse_flattening": rf}
+}
+
+// cfPrimeMeridian reads the prime meridian of a CF grid mapping as pyproj
+// does, as PROJJSON, nil for Greenwich: a known horizontal_datum_name's
+// (Greenwich), else longitude_of_prime_meridian, else the one
+// prime_meridian_name names. geodesy-go refuses CRSs whose prime meridian
+// is not Greenwich, and so does this.
+func cfPrimeMeridian(attrs map[string]any) (map[string]any, error) {
+	if d, ok := attrs["horizontal_datum_name"].(string); ok && d != "" && d != "undefined" && d != "unknown" {
+		if _, ok := cfDatums[normName(d)]; ok {
+			return nil, nil
+		}
+	}
+	name, _ := attrs["prime_meridian_name"].(string)
+	if v, ok := attrs["longitude_of_prime_meridian"]; ok && v != nil {
+		lon, err := cfNumber("longitude_of_prime_meridian", v)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"name": name, "longitude": lon}, nil
+	}
+	if name != "" && name != "undefined" && name != "unknown" && normName(name) != "greenwich" {
+		return nil, fmt.Errorf("%w: prime meridian %q", ErrUnsupported, name)
+	}
+	return nil, nil
+}
+
+// normName normalizes a datum, ellipsoid or prime meridian name for
+// matching: lower case, runs of other characters as one underscore
+// ("WGS 84" -> "wgs_84").
+func normName(s string) string {
+	var b strings.Builder
+	pending := false
+	for _, r := range strings.ToLower(s) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			if pending && b.Len() > 0 {
+				b.WriteByte('_')
+			}
+			pending = false
+			b.WriteRune(r)
+		} else {
+			pending = true
+		}
+	}
+	return b.String()
 }
 
 // Datum and ellipsoid names (normalized) of the PROJ database that CF

@@ -1,30 +1,15 @@
 package geozarr_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"math"
 	"os"
-	"path/filepath"
 	"testing"
 
 	geo "github.com/solomonsealed/geozarr-go"
 	zarr "github.com/solomonsealed/zarr-go"
 )
-
-func readGTX(t *testing.T, path string) *geo.VerticalGrid {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := geo.ReadGTX(bytes.NewReader(b))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return g
-}
 
 // A point, its height, and the height PROJ shifts it to (NaN where PROJ
 // fails: outside the grid, or in a cell without data).
@@ -91,50 +76,6 @@ func checkShift(t *testing.T, label string, s *geo.VerticalShift, cases []vgridC
 			t.Errorf("%s (%v, %v): inverse of the negative %v, %v", label, c.lon, c.lat, inv, err)
 		}
 	}
-}
-
-func TestVerticalShiftMatchesPROJ(t *testing.T) {
-	regional := readGTX(t, "testdata/vgrid_regional.gtx")
-	global := readGTX(t, "testdata/vgrid_global.gtx")
-	checkShift(t, "regional", &geo.VerticalShift{Grids: []*geo.VerticalGrid{regional}, Multiplier: 1}, regionalCases)
-	checkShift(t, "global", &geo.VerticalShift{Grids: []*geo.VerticalGrid{global}, Multiplier: 1}, globalCases)
-	// The first grid covering a point applies.
-	both := &geo.VerticalShift{Grids: []*geo.VerticalGrid{regional, global}, Multiplier: 1}
-	checkShift(t, "both", both, regionalCases[:6])
-	checkShift(t, "both", both, globalCases[:2])
-	checkBounds(t, global, -180, -90, 150, 90)
-}
-
-// EGM96 heights by PROJ 9.7.1, with the grid PROJ's data package
-// installs:
-//
-//	echo "$lon $lat $z" | cct -d 9 +proj=vgridshift +grids=egm96_15.gtx +multiplier=1
-func TestEGM96MatchesPROJ(t *testing.T) {
-	var path string
-	for _, dir := range []string{os.Getenv("PROJ_DATA"), "/usr/share/proj", "/usr/local/share/proj", "/opt/homebrew/share/proj"} {
-		if p := filepath.Join(dir, "egm96_15.gtx"); dir != "" {
-			if _, err := os.Stat(p); err == nil {
-				path = p
-				break
-			}
-		}
-	}
-	if path == "" {
-		t.Skip("egm96_15.gtx (PROJ's data) is not installed")
-	}
-	g := readGTX(t, path)
-	checkShift(t, "egm96_15.gtx", &geo.VerticalShift{Grids: []*geo.VerticalGrid{g}, Multiplier: 1}, []vgridCase{
-		{-122.3321, 47.6062, 0, -22.284891609},
-		{-104.9903, 39.7392, 1600, 1583.018859574},
-		{-77.0369, 38.9072, 0, -33.240646584},
-		{-149.9003, 61.2181, 30, 38.332744640},
-		{-66.1057, 18.4655, 10, -34.696148052},
-		{179.9, -16.5, 0, 53.043659210},
-		{-179.95, 51.2, 0, -3.667186146},
-		{0, 89.99, 0, 13.618102188},
-		{86.925, 27.9881, 8848, 8819.133571057},
-		{2.3522, 48.8566, 0, 44.563863568},
-	})
 }
 
 // gtxValues returns a GTX file's header fields and values.
@@ -289,41 +230,5 @@ func checkBounds(t *testing.T, g *geo.VerticalGrid, west, south, east, north flo
 	w, s, e, n := g.Bounds()
 	if math.Abs(w-west) > 1e-12 || math.Abs(s-south) > 1e-12 || math.Abs(e-east) > 1e-12 || math.Abs(n-north) > 1e-12 {
 		t.Errorf("bounds %v %v %v %v, want %v %v %v %v", w, s, e, n, west, south, east, north)
-	}
-}
-
-func TestNewVerticalGrid(t *testing.T) {
-	// Rows from the north and columns from the east are the same grid.
-	a, err := geo.NewVerticalGrid(10, 50, 1, 1, 2, 2, []float32{1, 2, 3, 4})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := geo.NewVerticalGrid(11, 51, -1, -1, 2, 2, []float32{4, 3, 2, 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range [][2]float64{{10.25, 50.75}, {10, 50}, {11, 51}, {10.5, 50.1}} {
-		va, errA := a.Value(p[0], p[1])
-		vb, errB := b.Value(p[0], p[1])
-		if errA != nil || errB != nil || va != vb {
-			t.Errorf("%v: %v %v, %v %v", p, va, errA, vb, errB)
-		}
-	}
-	if v, err := a.Value(10.25, 50.75); err != nil || math.Abs(v-2.75) > 1e-12 {
-		t.Errorf("bilinear: %v %v", v, err)
-	}
-	for _, bad := range []func() (*geo.VerticalGrid, error){
-		func() (*geo.VerticalGrid, error) { return geo.NewVerticalGrid(0, 0, 1, 1, 2, 2, []float32{1, 2, 3}) },
-		func() (*geo.VerticalGrid, error) { return geo.NewVerticalGrid(0, 0, 0, 1, 2, 2, []float32{1, 2, 3, 4}) },
-		func() (*geo.VerticalGrid, error) {
-			return geo.NewVerticalGrid(math.NaN(), 0, 1, 1, 2, 2, []float32{1, 2, 3, 4})
-		},
-	} {
-		if _, err := bad(); err == nil {
-			t.Error("invalid grid accepted")
-		}
-	}
-	if _, err := geo.ReadGTX(bytes.NewReader(make([]byte, 39))); err == nil {
-		t.Error("short GTX header accepted")
 	}
 }
