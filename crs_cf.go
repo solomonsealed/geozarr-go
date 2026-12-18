@@ -55,7 +55,7 @@ func rememberCF(c *CRS, attrs map[string]any) {
 }
 
 // cfOf returns the grid mapping attributes CRSFromCF made c from, or nil
-// if it did not make c (a copy of such a CRS included).
+// if it did not make c: a copy of a CRS it made has none.
 func cfOf(c *CRS) map[string]any {
 	if v, ok := cfMade.Load(weak.Make(c)); ok {
 		return v.(map[string]any)
@@ -117,8 +117,8 @@ func crsFromCFParams(attrs map[string]any) (*CRS, error) {
 		})
 	}
 
-	// Projected: build the conversion pyproj builds, then map it to PROJ
-	// parameters as for WKT.
+	// Projected: build the conversion pyproj builds, which geodesy-go maps
+	// to PROJ parameters as for any PROJJSON.
 	var code int
 	var name string
 	var values []cfConvParam

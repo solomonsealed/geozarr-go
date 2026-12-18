@@ -557,7 +557,9 @@ session as its store.
   other codecs, blosc with lz4 (Zarr v2's default), LZ4 and bz2 among
   them, write the same bytes.
 - **CRSs are written from built-in codes and CF grid mappings.** Others
-  (from WKT or PROJJSON, say) are refused with `ErrUnsupported`.
+  (from WKT or PROJJSON, say) are refused with `ErrUnsupported`, as is a
+  copy of a CRS `CRSFromCF` made: it remembers the grid mapping of the CRS
+  it returned, which a `geodesy.CRS` has no field for.
 - **A pyramid is one recipe.** GeoZarr does not say how levels are
   computed: `BuildPyramid` coarsens by an integer factor, dropping the cells
   left over at the edges, with nearest or average resampling.
