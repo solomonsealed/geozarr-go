@@ -102,6 +102,12 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 		}{
 			{"coordinates in attributes and encoding", ds(with(ints(t, "data", "x", 9, 10), geo.NewAttrs("coordinates", "x"), map[string]any{"coordinates": "x"})),
 				geo.WriteOptions{Mode: "w"}, "'coordinates' found in both"},
+			{"duplicate variable names, mode a", ds(ints(t, "n1", "y", 1), ints(t, "dup", "y", 1), ints(t, "dup", "y", 4)),
+				geo.WriteOptions{Mode: "a"}, `variable name "dup" appears more than once`},
+			{"duplicate variable names, mode w", ds(ints(t, "x", "x", 1, 2), ints(t, "dup", "x", 3, 4), ints(t, "dup", "x", 5, 6)),
+				geo.WriteOptions{Mode: "w"}, `variable name "dup" appears more than once`},
+			{"duplicate variable names, region", ds(ints(t, "data", "x", 9), ints(t, "data", "x", 10)), geo.WriteOptions{Region: map[string][2]int{"x": {0, 1}}},
+				`variable name "data" appears more than once`},
 			{"chunks of the last variable", ds(ints(t, "x", "x", 1, 2), ints(t, "data", "x", 3, 4), with(ints(t, "last", "x", 5, 6), nil, map[string]any{"chunks": "bad"})),
 				geo.WriteOptions{Mode: "w"}, "chunk sizes"},
 			{"codec of the last variable", ds(ints(t, "x", "x", 1, 2), ints(t, "data", "x", 3, 4), with(ints(t, "last", "x", 5, 6), nil, map[string]any{"compressors": zarr.CodecSpec{Name: "no-such-codec"}})),
