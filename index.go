@@ -47,9 +47,9 @@ type Index struct {
 	// Dim is the dimension.
 	Dim  string
 	n    int
-	kind byte // 'f', 'i', 'u', 'M' (datetime64[ns]), 'm' (timedelta64), 'U' (strings)
-	size int  // float size, for casting labels
-	unit string
+	kind byte   // 'f', 'i', 'u', 'M' (datetime64 of any unit, held in ns), 'm' (timedelta64), 'U' (strings)
+	size int    // float size, for casting labels
+	unit string // 'm': the unit of i ('M' is always "ns")
 	f    []float64
 	i    []int64 // 'i', 'M', 'm'
 	u    []uint64
@@ -131,7 +131,9 @@ func (ds *Dataset) readIndex(ctx context.Context, dim string) (*Index, error) {
 	return NewIndex(dim, d)
 }
 
-// NewIndex makes an index of decoded coordinate values.
+// NewIndex makes an index of decoded coordinate values. Datetimes of every
+// unit are indexed in nanoseconds, as their labels are, so a datetime
+// beyond datetime64[ns] is refused.
 func NewIndex(dim string, d *Data) (*Index, error) {
 	if d.Values == nil {
 		return nil, fmt.Errorf("%w: indexing cftime dates", ErrUnsupported)
@@ -167,6 +169,15 @@ func NewIndex(dim string, d *Data) (*Index, error) {
 			return nil, err
 		}
 		ix.kind, ix.unit, ix.i = t.kind, t.unit, c.i
+		if t.kind == 'M' && t.unit != "ns" {
+			// A native datetime64 array keeps its unit through CF
+			// decoding. Pandas compares times of different units by
+			// their instants.
+			if ix.i, err = datetimeNanos(d.Values, c.i); err != nil {
+				return nil, err
+			}
+			ix.unit = "ns"
+		}
 	case 'U', 'T', 'O':
 		v, err := d.Values.Values()
 		if err != nil {
@@ -199,6 +210,28 @@ func NewIndex(dim string, d *Data) (*Index, error) {
 		}
 	}
 	return ix, nil
+}
+
+// datetimeNanos converts counts, the values of the datetime64 array nd,
+// to nanoseconds since 1970, keeping NaT.
+func datetimeNanos(nd *zarr.NDArray, counts []int64) ([]int64, error) {
+	times, err := nd.Times()
+	if err != nil {
+		return nil, fmt.Errorf("%w: indexing %s values: %w", ErrUnsupported, NumPyType(nd.DataType), err)
+	}
+	ns := make([]int64, len(counts))
+	for k, v := range counts {
+		if v == nat {
+			ns[k] = nat
+			continue
+		}
+		n, ok := timeToNanos(times[k])
+		if !ok {
+			return nil, fmt.Errorf("%w: indexing %s value %s, beyond datetime64[ns]", ErrUnsupported, NumPyType(nd.DataType), times[k].Format(time.RFC3339))
+		}
+		ns[k] = n
+	}
+	return ns, nil
 }
 
 // key returns a map key of label k (NaN labels share one key, as pandas

@@ -360,3 +360,53 @@ func BenchmarkSelNearest(b *testing.B) {
 		}
 	}
 }
+
+// Sel finds the same positions on a native datetime64 coordinate, as
+// zarr-python writes a NumPy datetime64 array, whatever its unit: CF
+// decoding passes it through in that unit.
+func TestSelNativeDatetimeUnits(t *testing.T) {
+	ctx := t.Context()
+	day := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	times := []time.Time{day, day.AddDate(0, 0, 1), day.AddDate(0, 0, 2)}
+	for _, unit := range []string{"ns", "us", "ms", "s"} {
+		dt := zarr.Datetime64(unit, 1)
+		s := zarr.NewMemoryStore()
+		if _, err := zarr.CreateGroup(ctx, s, "", zarr.GroupSpec{ZarrFormat: 3}, nil); err != nil {
+			t.Fatal(err)
+		}
+		arr, err := zarr.CreateArray(ctx, s, "time", zarr.ArraySpec{ZarrFormat: 3, Shape: []uint64{3}, ChunkShape: []uint64{3}, Type: dt, DimensionNames: []string{"time"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := zarr.FromValues([]uint64{3}, dt, times)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := arr.Write(ctx, []uint64{0}, a); err != nil {
+			t.Fatal(err)
+		}
+		ds, err := geo.Open(ctx, geo.StoreSource(s), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := ds.Variable("time").DataType(), "datetime64["+unit+"]"; got != want {
+			t.Errorf("time decodes as %s, want %s", got, want)
+		}
+		for _, c := range []struct {
+			label any
+			opts  *geo.SelOptions
+			want  zarr.DimSelector
+		}{
+			{times[1], nil, zarr.Index(1)},
+			{"2000-01-02", nil, zarr.Index(1)},
+			{day.Add(5 * time.Hour), &geo.SelOptions{Method: "nearest"}, zarr.Index(0)},
+		} {
+			sel, err := ds.Sel(ctx, map[string]any{"time": c.label}, c.opts)
+			if err != nil {
+				t.Errorf("datetime64[%s] sel %v %+v: %v", unit, c.label, c.opts, err)
+			} else if sel["time"] != c.want {
+				t.Errorf("datetime64[%s] sel %v %+v: selector %v, want %v", unit, c.label, c.opts, sel["time"], c.want)
+			}
+		}
+	}
+}
