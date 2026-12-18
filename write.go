@@ -58,7 +58,8 @@ type WriteOptions struct {
 // lengths for one dimension, such as an append that leaves out a variable
 // with the appended dimension, or a new variable shorter than the
 // dimension. If the store fails partway through, what was written before
-// the failure stays, and the error names the variable being written.
+// the failure stays, and the error names the variable being written. Variable
+// names identify direct children of the group and cannot contain '/'.
 //
 // Rewriting a Zarr v3 group's attributes drops the consolidated metadata
 // in its zarr.json, as zarr-python does. The other consolidated metadata
@@ -159,6 +160,9 @@ func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *Wri
 	for _, v := range ds.Variables {
 		if v.Name == "" {
 			return nil, fmt.Errorf("geozarr: invalid name '' for a variable: names must have at least one character")
+		}
+		if strings.Contains(v.Name, "/") {
+			return nil, fmt.Errorf("geozarr: invalid name %q for a variable: names cannot contain '/'", v.Name)
 		}
 		if names[v.Name] {
 			return nil, fmt.Errorf("geozarr: variable name %q appears more than once in the dataset", v.Name)
