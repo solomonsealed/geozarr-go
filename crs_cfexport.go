@@ -68,11 +68,11 @@ func cfDatumOf(cf map[string]any) (cfDatum, error) {
 	}
 	for _, k := range []string{"longitude_of_prime_meridian", "prime_meridian_name", "towgs84"} {
 		if _, ok := cf[k]; ok {
-			return cfDatum{}, fmt.Errorf("%w: writing a grid mapping with %s", ErrUnsupported, k)
+			return cfDatum{}, fmt.Errorf("%w: writing a grid mapping with %s", errUnsupported, k)
 		}
 	}
 	if !unknown("horizontal_datum_name") {
-		return cfDatum{}, fmt.Errorf("%w: writing a grid mapping with a horizontal_datum_name", ErrUnsupported)
+		return cfDatum{}, fmt.Errorf("%w: writing a grid mapping with a horizontal_datum_name", errUnsupported)
 	}
 	str := func(k, def string) string {
 		if s, ok := cf[k].(string); ok && s != "" {
@@ -105,13 +105,13 @@ func cfDatumOf(cf map[string]any) (cfDatum, error) {
 		d.a = r
 	case !hasA && !hasB && !hasRF:
 		if !unknown("geographic_crs_name") || !unknown("reference_ellipsoid_name") {
-			return cfDatum{}, fmt.Errorf("%w: writing a grid mapping naming its geographic CRS or ellipsoid without its parameters", ErrUnsupported)
+			return cfDatum{}, fmt.Errorf("%w: writing a grid mapping naming its geographic CRS or ellipsoid without its parameters", errUnsupported)
 		}
 		// Read back from WKT1, the datum is no longer the ensemble.
 		return cfDatum{wgs84: true, geoName: "undefined", datum: "World Geodetic System 1984", ellName: "WGS 84",
 			a: 6378137, rf: 298.257223563, semiMinor: 6356752.314245179, invFlt: 298.257223563}, nil
 	default:
-		return cfDatum{}, fmt.Errorf("%w: writing a grid mapping with an incomplete ellipsoid", ErrUnsupported)
+		return cfDatum{}, fmt.Errorf("%w: writing a grid mapping with an incomplete ellipsoid", errUnsupported)
 	}
 	// Read back from the WKT.
 	a2, rf2 := throughWKT(d.a), throughWKT(d.rf)
@@ -175,7 +175,7 @@ type cfParam struct {
 // grid mapping, and the grid mapping attributes rioxarray writes.
 func cfExport(cf map[string]any) (string, Attrs, error) {
 	if _, ok := cf["crs_wkt"]; ok {
-		return "", nil, fmt.Errorf("%w: writing a CRS read from WKT", ErrUnsupported)
+		return "", nil, fmt.Errorf("%w: writing a CRS read from WKT", errUnsupported)
 	}
 	gm, _ := cf["grid_mapping_name"].(string)
 	d, err := cfDatumOf(cf)
@@ -344,7 +344,7 @@ func cfExport(cf map[string]any) (string, Attrs, error) {
 		if _, ok := cf["scale_factor_at_projection_origin"]; ok {
 			lat0, k := num("standard_parallel", 0), num("scale_factor_at_projection_origin", 1)
 			if lat0 != 0 {
-				return "", nil, fmt.Errorf("%w: writing a Mercator (variant A) grid mapping with a latitude of origin", ErrUnsupported)
+				return "", nil, fmt.Errorf("%w: writing a Mercator (variant A) grid mapping with a latitude of origin", errUnsupported)
 			}
 			projection = "Mercator_1SP"
 			params = []cfParam{{"central_meridian", lon0}, {"scale_factor", k}, {"false_easting", fe}, {"false_northing", fn}}
@@ -364,7 +364,7 @@ func cfExport(cf map[string]any) (string, Attrs, error) {
 		}
 	case "lambert_cylindrical_equal_area":
 		if _, ok := cf["scale_factor_at_projection_origin"]; ok {
-			return "", nil, fmt.Errorf("%w: writing a lambert_cylindrical_equal_area grid mapping with a scale factor", ErrUnsupported)
+			return "", nil, fmt.Errorf("%w: writing a lambert_cylindrical_equal_area grid mapping with a scale factor", errUnsupported)
 		}
 		sp, lon0 := num("standard_parallel", 0), num("longitude_of_central_meridian", 0)
 		projection = "Cylindrical_Equal_Area"
@@ -408,7 +408,7 @@ func cfExport(cf map[string]any) (string, Attrs, error) {
 		set("false_easting", fe)
 		set("false_northing", fn)
 	default:
-		return "", nil, fmt.Errorf("%w: writing a %q grid mapping", ErrUnsupported, gm)
+		return "", nil, fmt.Errorf("%w: writing a %q grid mapping", errUnsupported, gm)
 	}
 	if err := joinErrs(errs); err != nil {
 		return "", nil, err

@@ -336,7 +336,7 @@ func decodeFillValue(v any, dt zarr.DataType) (any, error) {
 		}
 		return nil, fmt.Errorf("failed to decode _FillValue: expected int or float for dtype %s, got %s", t, pyTypeName(v))
 	}
-	return nil, fmt.Errorf("%w: _FillValue for dtype %s", ErrUnsupported, t)
+	return nil, fmt.Errorf("%w: _FillValue for dtype %s", errUnsupported, t)
 }
 
 // pyTruth is Python's bool(v) for a JSON value.

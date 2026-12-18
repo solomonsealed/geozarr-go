@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"strings"
 	"testing"
 
 	geo "github.com/solomonsealed/geozarr-go"
@@ -199,7 +200,7 @@ func TestReadVerticalGrid(t *testing.T) {
 	c := regionalCases[3]
 	c.lon += 302 - 360
 	checkShift(t, "regional seam", w, []vgridCase{c})
-	if _, err := geo.ReadVerticalGrid(context.Background(), regional, "geoid", &geo.VerticalGridOptions{West: 10, South: 10, East: 11, North: 11}); !errors.Is(err, geo.ErrOutsideDomain) {
+	if _, err := geo.ReadVerticalGrid(context.Background(), regional, "geoid", &geo.VerticalGridOptions{West: 10, South: 10, East: 11, North: 11}); !errors.Is(err, geo.ErrOutsideDomain) || !strings.HasPrefix(err.Error(), "geozarr:") {
 		t.Errorf("window outside the grid: %v", err)
 	}
 

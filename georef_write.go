@@ -82,7 +82,7 @@ func rioxarrayAttrs(c *CRS) (string, Attrs, error) {
 		attrs.Set("spatial_ref", wkt)
 		return wkt, attrs, nil
 	}
-	return "", nil, fmt.Errorf("%w: writing the CRS %s (built-in codes and CRSs made from CF grid mappings are written as rioxarray writes them)", ErrUnsupported, c)
+	return "", nil, fmt.Errorf("%w: writing the CRS %s (built-in codes and CRSs made from CF grid mappings are written as rioxarray writes them)", errUnsupported, c)
 }
 
 // WriteCRS records a CRS in the dataset as rioxarray's write_crs does. By

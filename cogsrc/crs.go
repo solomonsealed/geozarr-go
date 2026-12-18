@@ -10,6 +10,7 @@ import (
 	geotiff "github.com/solomonsealed/geotiff-go"
 	"github.com/solomonsealed/geotiff-go/geokeys"
 	geozarr "github.com/solomonsealed/geozarr-go"
+	"github.com/solomonsealed/geozarr-go/internal/geoerr"
 )
 
 // crsDef is an image's CRS: its definition (an EPSG code, or a PROJ
@@ -67,7 +68,7 @@ func gridMapping(c crsDef, t geozarr.Affine) (map[string]any, error) {
 }
 
 func unsupported(format string, args ...any) error {
-	return fmt.Errorf("cogsrc: %w: user-defined CRS: %s", geozarr.ErrUnsupported, fmt.Sprintf(format, args...))
+	return fmt.Errorf("cogsrc: %w: user-defined CRS: %s", geoerr.Unsupported, fmt.Sprintf(format, args...))
 }
 
 // num writes a number for a PROJ string, exactly.

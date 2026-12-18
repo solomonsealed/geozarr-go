@@ -62,19 +62,19 @@ func ReadVerticalGrid(ctx context.Context, ds *Dataset, name string, opts *Verti
 		return nil, err
 	}
 	if len(v.Dims) != 2 || g.YDim != v.Dims[0] || g.XDim != v.Dims[1] {
-		return nil, fmt.Errorf("%w: vertical grid %q with dimensions %v", ErrUnsupported, name, v.Dims)
+		return nil, fmt.Errorf("%w: vertical grid %q with dimensions %v", errUnsupported, name, v.Dims)
 	}
 	if crs, err := g.CRS(); err != nil {
 		return nil, err
 	} else if crs != nil && !crs.IsGeographic() {
-		return nil, fmt.Errorf("%w: vertical grid %q in a CRS that is not geographic", ErrUnsupported, name)
+		return nil, fmt.Errorf("%w: vertical grid %q in a CRS that is not geographic", errUnsupported, name)
 	}
 	t, err := g.Transform(true)
 	if err != nil {
 		return nil, err
 	}
 	if t[1] != 0 || t[3] != 0 {
-		return nil, fmt.Errorf("%w: rotated vertical grid %q", ErrUnsupported, name)
+		return nil, fmt.Errorf("%w: rotated vertical grid %q", errUnsupported, name)
 	}
 	// The node of column i and row j.
 	lon0, lat0, dlon, dlat := t[2]+t[0]/2, t[5]+t[4]/2, t[0], t[4]
@@ -82,7 +82,7 @@ func ReadVerticalGrid(ctx context.Context, ds *Dataset, name string, opts *Verti
 	if opts != nil && *opts != (VerticalGridOptions{}) {
 		w.ColStart, w.ColStop, w.RowStart, w.RowStop = opts.Window(lon0, lat0, dlon, dlat, g.Width, g.Height)
 		if w.ColStart >= w.ColStop || w.RowStart >= w.RowStop {
-			return nil, fmt.Errorf("%w: [%v, %v] × [%v, %v] is outside vertical grid %q", ErrOutsideDomain, opts.West, opts.East, opts.South, opts.North, name)
+			return nil, fmt.Errorf("%w: [%v, %v] × [%v, %v] is outside vertical grid %q", errOutsideDomain, opts.West, opts.East, opts.South, opts.North, name)
 		}
 	}
 	data, err := v.Read(ctx, g.Selectors(w)...)

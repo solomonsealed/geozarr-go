@@ -155,7 +155,7 @@ func newEncVar(spec *VariableSpec) (*encVar, error) {
 				switch dt.unit {
 				case "s", "ms", "us", "ns":
 				default:
-					return nil, fmt.Errorf("%w: %s values (only s, ms, us and ns, as pandas)", ErrUnsupported, dt)
+					return nil, fmt.Errorf("%w: %s values (only s, ms, us and ns, as pandas)", errUnsupported, dt)
 				}
 			}
 			v.col = &c
@@ -374,7 +374,7 @@ func chooseEncodingFloat(t dtype, enc pyDict) (dtype, error) {
 			return dtFloat64, nil
 		}
 		if st.kind != 'f' {
-			return dtype{}, fmt.Errorf("%w: scale_factor of type %s", ErrUnsupported, st)
+			return dtype{}, fmt.Errorf("%w: scale_factor of type %s", errUnsupported, st)
 		}
 		return st, nil
 	}
@@ -621,7 +621,7 @@ func (v *encVar) encodeDType() error {
 		return nil
 	}
 	if v.col == nil {
-		return fmt.Errorf("%w: casting %s values to %s", ErrUnsupported, v.dtype(), *dt)
+		return fmt.Errorf("%w: casting %s values to %s", errUnsupported, v.dtype(), *dt)
 	}
 	c := *v.col
 	if dt.isInt() {
