@@ -38,7 +38,8 @@ type SelOptions struct {
 	// (or "ffill") or "backfill" (or "bfill"). "" requires exact matches.
 	Method string
 	// Tolerance limits the distance of inexact matches (a number, or a
-	// time.Duration for times); nil means no limit.
+	// time.Duration for times, where a number is in nanoseconds, as
+	// pandas reads it); nil means no limit.
 	Tolerance any
 }
 
@@ -47,9 +48,8 @@ type Index struct {
 	// Dim is the dimension.
 	Dim  string
 	n    int
-	kind byte   // 'f', 'i', 'u', 'M' (datetime64 of any unit, held in ns), 'm' (timedelta64), 'U' (strings)
-	size int    // float size, for casting labels
-	unit string // 'm': the unit of i ('M' is always "ns")
+	kind byte // 'f', 'i', 'u', 'M' (datetime64), 'm' (timedelta64), 'U' (strings); times of any unit are held in ns
+	size int  // float size, for casting labels
 	f    []float64
 	i    []int64 // 'i', 'M', 'm'
 	u    []uint64
@@ -131,9 +131,11 @@ func (ds *Dataset) readIndex(ctx context.Context, dim string) (*Index, error) {
 	return NewIndex(dim, d)
 }
 
-// NewIndex makes an index of decoded coordinate values. Datetimes of every
-// unit are indexed in nanoseconds, as their labels are, so a datetime
-// beyond datetime64[ns] is refused.
+// NewIndex makes an index of decoded coordinate values. Datetimes and
+// timedeltas of every unit are indexed in nanoseconds, as their labels
+// are, so a value beyond datetime64[ns] or timedelta64[ns] is refused, as
+// are timedeltas in years, months or the generic unit, which have no
+// fixed length.
 func NewIndex(dim string, d *Data) (*Index, error) {
 	if d.Values == nil {
 		return nil, fmt.Errorf("%w: indexing cftime dates", ErrUnsupported)
@@ -168,15 +170,19 @@ func NewIndex(dim string, d *Data) (*Index, error) {
 		if err != nil {
 			return nil, err
 		}
-		ix.kind, ix.unit, ix.i = t.kind, t.unit, c.i
-		if t.kind == 'M' && t.unit != "ns" {
-			// A native datetime64 array keeps its unit through CF
-			// decoding. Pandas compares times of different units by
-			// their instants.
-			if ix.i, err = datetimeNanos(d.Values, c.i); err != nil {
+		ix.kind, ix.i = t.kind, c.i
+		if t.unit != "ns" {
+			// A native datetime64 or timedelta64 array keeps its unit
+			// through CF decoding. Pandas compares times and durations
+			// of different units by their instants and lengths.
+			if t.kind == 'M' {
+				ix.i, err = datetimeNanos(d.Values, c.i)
+			} else {
+				ix.i, err = timedeltaNanos(d.Values.DataType, c.i)
+			}
+			if err != nil {
 				return nil, err
 			}
-			ix.unit = "ns"
 		}
 	case 'U', 'T', 'O':
 		v, err := d.Values.Values()
@@ -232,6 +238,85 @@ func datetimeNanos(nd *zarr.NDArray, counts []int64) ([]int64, error) {
 		ns[k] = n
 	}
 	return ns, nil
+}
+
+// timedeltaNanos converts counts, the values of a timedelta64 array of
+// type dt, to nanoseconds, keeping NaT. Units below a nanosecond round
+// down, as NumPy casts them to timedelta64[ns]. Years, months and the
+// generic unit have no fixed length (NumPy and pandas give them different
+// ones), and are refused, as are durations beyond timedelta64[ns].
+func timedeltaNanos(dt zarr.DataType, counts []int64) ([]int64, error) {
+	// A unit is num/den nanoseconds.
+	var num, den uint64 = 1, 1
+	switch dt.Unit {
+	case "W":
+		num = 7 * 86400e9
+	case "D":
+		num = 86400e9
+	case "h":
+		num = 3600e9
+	case "m":
+		num = 60e9
+	case "s":
+		num = 1e9
+	case "ms":
+		num = 1e6
+	case "us":
+		num = 1e3
+	case "ns":
+	case "ps":
+		den = 1e3
+	case "fs":
+		den = 1e6
+	case "as":
+		den = 1e9
+	default:
+		return nil, fmt.Errorf("%w: indexing %s values: years, months and the generic unit have no fixed length", ErrUnsupported, NumPyType(dt))
+	}
+	// A count is step/den nanoseconds; a step beyond uint64 leaves only 0
+	// in range.
+	over, step := bits.Mul64(num, uint64(max(dt.ScaleFactor, 1)))
+	ns := make([]int64, len(counts))
+	for k, v := range counts {
+		if v == nat {
+			ns[k] = nat
+			continue
+		}
+		n, ok := scaleCount(v, step, den)
+		if !ok || over != 0 && v != 0 {
+			return nil, fmt.Errorf("%w: indexing %s value %d, beyond timedelta64[ns]", ErrUnsupported, NumPyType(dt), v)
+		}
+		ns[k] = n
+	}
+	return ns, nil
+}
+
+// scaleCount returns count·step/den, rounded down, or false if that is
+// not an int64 other than NaT's count.
+func scaleCount(count int64, step, den uint64) (int64, bool) {
+	a := uint64(count)
+	if count < 0 {
+		a = -a
+	}
+	hi, lo := bits.Mul64(a, step)
+	if hi >= den {
+		return 0, false // the quotient needs more than 64 bits
+	}
+	q, r := bits.Div64(hi, lo, den)
+	const limit = 1 << 63
+	if q >= limit {
+		return 0, false
+	}
+	if count >= 0 {
+		return int64(q), true
+	}
+	if r != 0 {
+		q++ // rounding down a negative count
+	}
+	if q >= limit {
+		return 0, false // -2⁶³ is NaT's count
+	}
+	return -int64(q), true
 }
 
 // key returns a map key of label k (NaN labels share one key, as pandas
@@ -350,11 +435,8 @@ func (ix *Index) convert(v any) label {
 		}
 		return label{bad: true}
 	case 'm':
-		if d, ok := v.(time.Duration); ok {
-			n := int64(d) / nsPerUnit[ix.unit]
-			return label{inum: n, exact: int64(d)%nsPerUnit[ix.unit] == 0, num: float64(int64(d)) / float64(nsPerUnit[ix.unit])}
-		}
-		return label{bad: true}
+		d, ok := v.(time.Duration)
+		return label{inum: int64(d), exact: true, num: float64(d), bad: !ok}
 	}
 	l, ok := numberLabel(v)
 	if !ok {
@@ -586,7 +668,7 @@ func (a dist) within(tol float64) bool {
 }
 
 // distance returns |label k - l|, as pandas computes it for nearest and
-// tolerance (in the index's units for times), but without overflowing
+// tolerance (in nanoseconds for times), but without overflowing
 // (pandas subtracts unsigned integers with wraparound, so that on an index
 // [0, 10] the nearest label to 1 is 10).
 func (ix *Index) distance(k int, l label) dist {
@@ -834,7 +916,8 @@ func (ix *Index) fill(l label, back bool) int {
 	return pos
 }
 
-// tolerance converts a tolerance to the index's units.
+// tolerance converts a tolerance to the index's units (nanoseconds for
+// times).
 func (ix *Index) tolerance(t any) (float64, bool, error) {
 	if t == nil {
 		return 0, false, nil
@@ -843,20 +926,13 @@ func (ix *Index) tolerance(t any) (float64, bool, error) {
 		if ix.kind != 'M' && ix.kind != 'm' {
 			return 0, false, fmt.Errorf("geozarr: a duration tolerance for index %q of numbers", ix.Dim)
 		}
-		return float64(int64(d)) / float64(nsPerUnit[ix.unitOrNs()]), true, nil
+		return float64(d), true, nil
 	}
 	l, ok := numberLabel(t)
 	if !ok {
 		return 0, false, fmt.Errorf("geozarr: invalid tolerance %v", t)
 	}
 	return l.num, true, nil
-}
-
-func (ix *Index) unitOrNs() string {
-	if ix.kind == 'M' || ix.unit == "" {
-		return "ns"
-	}
-	return ix.unit
 }
 
 // sliceBound is pandas' get_slice_bound: the position of the left or

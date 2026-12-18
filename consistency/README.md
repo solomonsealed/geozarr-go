@@ -225,6 +225,14 @@ them, and each place is commented in the tests:
   neighbour, or make the index look non-unique. Go compares integers and
   floats exactly. `TestSel`'s only integer coordinate is small and signed,
   so none reaches this; `index_test.go` covers it.
+- **Go refuses to index timedeltas in years or months.** pandas, which
+  xarray indexes with, reads `timedelta64[Y]` and `timedelta64[M]` values
+  as the dates that many years or months after 1970 (one month is 31 days,
+  two are 59), and NumPy casts them with an average year of 365.2425 days.
+  Neither is a fixed length, so `NewIndex` refuses them with
+  `ErrUnsupported`. `TestSel`'s stores have no timedelta coordinates, so
+  none reaches this; `TestTimedeltaIndexOtherUnits` in
+  `index_internal_test.go` covers it.
 - **Go refuses grid mapping names that would replace data.** rioxarray's
   `write_crs` and `write_transform` replace whatever variable the name
   names, a data variable included, with the scalar grid mapping, and

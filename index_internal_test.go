@@ -283,3 +283,145 @@ func TestDatetimeIndexOtherUnits(t *testing.T) {
 		t.Errorf("datetime64[s] in the year 3000: error %v; want ErrUnsupported", err)
 	}
 }
+
+var errPanic = errors.New("panic")
+
+// selNoPanic is ix.sel, reporting a panic as an errPanic error.
+func selNoPanic(ix *Index, v any, opts SelOptions) (got zarr.DimSelector, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: %v", errPanic, r)
+		}
+	}()
+	return ix.sel(v, opts)
+}
+
+// Copies of one timedelta coordinate stored in different timedelta64
+// units, scaled ones included, select the same positions with Duration
+// labels and tolerances: NewIndex holds them in nanoseconds, as their
+// labels are, and pandas compares durations across units. A number as a
+// tolerance is in nanoseconds, as pandas reads it (#65).
+func TestTimedeltaIndexUnits(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	cases := []struct {
+		name  string
+		label any
+		opts  SelOptions
+		want  zarr.DimSelector // nil: not found
+	}{
+		{"Duration", 2 * week, SelOptions{}, zarr.Index(1)},
+		{"a nanosecond off", 2*week + 1, SelOptions{}, nil},
+		{"list", []time.Duration{3 * week, week}, SelOptions{}, zarr.Indices(2, 0)},
+		{"nearest", week + 32*time.Hour, SelOptions{Method: "nearest"}, zarr.Index(0)},
+		{"nearest past the middle", 2*week - 32*time.Hour, SelOptions{Method: "nearest"}, zarr.Index(1)},
+		{"nearest within tolerance", week + 32*time.Hour, SelOptions{Method: "nearest", Tolerance: 48 * time.Hour}, zarr.Index(0)},
+		{"nearest beyond tolerance", week + 32*time.Hour, SelOptions{Method: "nearest", Tolerance: 24 * time.Hour}, nil},
+		{"tolerance in nanoseconds", week + 32*time.Hour, SelOptions{Method: "nearest", Tolerance: int64(48 * time.Hour)}, zarr.Index(0)},
+		{"tolerance of 172800 nanoseconds", week + 32*time.Hour, SelOptions{Method: "nearest", Tolerance: 172800}, nil},
+		{"pad", 2*week - time.Nanosecond, SelOptions{Method: "pad"}, zarr.Index(0)},
+		{"backfill", week + time.Nanosecond, SelOptions{Method: "backfill"}, zarr.Index(1)},
+		{"slice", LabelSlice{Start: week + time.Hour, Stop: 3 * week}, SelOptions{}, zarr.SliceStep(1, 3, 1)},
+		{"a number", int64(2), SelOptions{}, nil},
+	}
+	for _, dt := range []zarr.DataType{
+		zarr.Timedelta64("ns", 1), zarr.Timedelta64("us", 1), zarr.Timedelta64("ms", 1), zarr.Timedelta64("s", 1),
+		zarr.Timedelta64("m", 1), zarr.Timedelta64("h", 1), zarr.Timedelta64("D", 1), zarr.Timedelta64("W", 1),
+		zarr.Timedelta64("s", 10), zarr.Timedelta64("h", 6), zarr.Timedelta64("D", 7), zarr.Timedelta64("ps", 1),
+	} {
+		a, err := zarr.FromValues([]uint64{3}, dt, []time.Duration{week, 2 * week, 3 * week})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ix, err := NewIndex("lead", &Data{Values: a})
+		if err != nil {
+			t.Fatalf("%s: %v", NumPyType(dt), err)
+		}
+		for _, c := range cases {
+			got, err := selNoPanic(ix, c.label, c.opts)
+			switch {
+			case c.want == nil:
+				if !errors.Is(err, ErrNotFound) {
+					t.Errorf("%s %s: selector %v, error %v; want ErrNotFound", NumPyType(dt), c.name, got, err)
+				}
+			case err != nil:
+				t.Errorf("%s %s: %v", NumPyType(dt), c.name, err)
+			case !reflect.DeepEqual(got, c.want):
+				t.Errorf("%s %s: selector %v, want %v", NumPyType(dt), c.name, got, c.want)
+			}
+		}
+	}
+}
+
+// A timedelta64 index below a nanosecond rounds down to nanoseconds, as
+// NumPy casts it (pandas indexes it so), keeps NaT, and refuses durations
+// beyond timedelta64[ns] and units of no fixed length. A Duration label
+// finds a position or an error, without panicking, for every unit
+// NewIndex accepts (#65).
+func TestTimedeltaIndexOtherUnits(t *testing.T) {
+	for _, c := range []struct {
+		dt     zarr.DataType
+		counts []int64
+		want   []int64 // nanoseconds; nil: refused
+	}{
+		{zarr.Timedelta64("ps", 1), []int64{-1500, -1, 0, 1, 1500, 3500}, []int64{-2, -1, 0, 0, 1, 3}},
+		{zarr.Timedelta64("fs", 1), []int64{1, 2, 3}, []int64{0, 0, 0}},
+		{zarr.Timedelta64("as", 1), []int64{-1_500_000_000, 2_000_000_000, 3_000_000_000}, []int64{-2, 2, 3}},
+		{zarr.Timedelta64("as", 10), []int64{math.MaxInt64}, []int64{92_233_720_368}},
+		{zarr.Timedelta64("ps", 500), []int64{-3, 3}, []int64{-2, 1}},
+		{zarr.Timedelta64("W", 1), []int64{-1, int64(nat), 2}, []int64{-604_800e9, nat, 1_209_600e9}},
+		{zarr.Timedelta64("W", 1), []int64{1, 15_250}, []int64{604_800e9, 15_250 * 604_800e9}},
+		{zarr.Timedelta64("W", 1), []int64{1, 15_251}, nil}, // 292 years and a week
+		{zarr.Timedelta64("W", 1), []int64{-15_251}, nil},
+		{zarr.Timedelta64("s", 1), []int64{math.MaxInt64 / 1_000_000_000}, []int64{math.MaxInt64 / 1_000_000_000 * 1_000_000_000}},
+		{zarr.Timedelta64("s", 1), []int64{math.MaxInt64/1_000_000_000 + 1}, nil},
+		{zarr.Timedelta64("ns", 2), []int64{math.MaxInt64/2 + 1}, nil},
+		{zarr.Timedelta64("ns", 2), []int64{-3, math.MaxInt64 / 2}, []int64{-6, math.MaxInt64 - 1}},
+		{zarr.Timedelta64("Y", 1), []int64{1, 2, 3}, nil},
+		{zarr.Timedelta64("M", 1), []int64{1, 2, 3}, nil},
+		{zarr.Timedelta64("generic", 1), []int64{1, 2, 3}, nil},
+	} {
+		a, err := zarr.FromValues([]uint64{uint64(len(c.counts))}, c.dt, c.counts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ix, err := NewIndex("lead", &Data{Values: a})
+		switch {
+		case c.want == nil:
+			if !errors.Is(err, ErrUnsupported) {
+				t.Errorf("%s %v: error %v; want ErrUnsupported", NumPyType(c.dt), c.counts, err)
+			}
+		case err != nil:
+			t.Errorf("%s %v: %v", NumPyType(c.dt), c.counts, err)
+		case !slices.Equal(ix.i, c.want):
+			t.Errorf("%s %v: indexed as %v ns, want %v", NumPyType(c.dt), c.counts, ix.i, c.want)
+		}
+	}
+
+	for _, unit := range []string{"Y", "M", "W", "D", "h", "m", "s", "ms", "us", "ns", "ps", "fs", "as", "generic"} {
+		for _, scale := range []int{1, 10} {
+			dt := zarr.Timedelta64(unit, scale)
+			a, err := zarr.FromValues([]uint64{3}, dt, []int64{1, 2, 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ix, err := NewIndex("lead", &Data{Values: a})
+			if err != nil {
+				if !errors.Is(err, ErrUnsupported) {
+					t.Errorf("%s: NewIndex: %v; want ErrUnsupported", NumPyType(dt), err)
+				}
+				continue
+			}
+			for _, label := range []time.Duration{0, time.Nanosecond, 2 * time.Second, 14 * 24 * time.Hour} {
+				for _, method := range []string{"", "nearest", "pad", "backfill"} {
+					opts := SelOptions{Method: method}
+					if method != "" {
+						opts.Tolerance = time.Hour
+					}
+					if _, err := selNoPanic(ix, label, opts); errors.Is(err, errPanic) {
+						t.Errorf("%s: sel %v (method %q): %v", NumPyType(dt), label, method, err)
+					}
+				}
+			}
+		}
+	}
+}
