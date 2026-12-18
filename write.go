@@ -155,10 +155,15 @@ func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *Wri
 	if w.format == 0 {
 		w.format = 3
 	}
+	names := make(map[string]bool, len(ds.Variables))
 	for _, v := range ds.Variables {
 		if v.Name == "" {
 			return nil, fmt.Errorf("geozarr: invalid name '' for a variable: names must have at least one character")
 		}
+		if names[v.Name] {
+			return nil, fmt.Errorf("geozarr: variable name %q appears more than once in the dataset", v.Name)
+		}
+		names[v.Name] = true
 	}
 	var err error
 	if w.dims, err = ds.dimLengths(); err != nil {

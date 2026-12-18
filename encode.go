@@ -46,7 +46,9 @@ type VariableSpec struct {
 
 // A DatasetSpec describes a dataset to write.
 type DatasetSpec struct {
-	Attrs     Attrs
+	Attrs Attrs
+	// Variables are the dataset's variables, each with its own name, as
+	// in an xarray Dataset: Write refuses a name that appears twice.
 	Variables []*VariableSpec
 	// Encoding is the dataset's encoding, as xarray's Dataset.encoding:
 	// not written, but rioxarray-style writers keep their "grid_mapping"
