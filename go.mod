@@ -6,7 +6,7 @@ require (
 	github.com/solomonsealed/geodesy-go v0.1.0
 	github.com/solomonsealed/geotiff-go v0.1.1
 	github.com/solomonsealed/icechunk-go v0.3.0
-	github.com/solomonsealed/zarr-go v0.3.0
+	github.com/solomonsealed/zarr-go v0.3.1
 )
 
 require (
