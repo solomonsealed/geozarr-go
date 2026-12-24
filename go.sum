@@ -4,8 +4,8 @@ github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXl
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/solomonsealed/geodesy-go v0.1.0 h1:oC1Vn/oh9SENLbOj6WstwPaEoVyQzIthqJsRrJ8fcF4=
 github.com/solomonsealed/geodesy-go v0.1.0/go.mod h1:59SyQMCTBlW/jtq+lIyrcAnkQHWa8In0DApzEgAIYII=
-github.com/solomonsealed/geotiff-go v0.1.1 h1:4GGO1kmhEP7OPFmnYRHY6ptu59SO6+Kss6hUQDHEQYI=
-github.com/solomonsealed/geotiff-go v0.1.1/go.mod h1:czBd9MjmMlt8nyj5lmN+AfwKhw/uFjm71Xv5ga4xBwM=
+github.com/solomonsealed/geotiff-go v0.1.2 h1:qUF1XkTxFR1YUd8HDPjH0Rhwiy5oGiXLfZDGS9PnEaU=
+github.com/solomonsealed/geotiff-go v0.1.2/go.mod h1:czBd9MjmMlt8nyj5lmN+AfwKhw/uFjm71Xv5ga4xBwM=
 github.com/solomonsealed/icechunk-go v0.3.0 h1:pVwRHqR7d+pLMktek7WuuVieUkrSP38nazjllPBBGso=
 github.com/solomonsealed/icechunk-go v0.3.0/go.mod h1:gas2aFwguiPlSSxvOX8uzHU5Q78iouy5Cw0Q74swCzs=
 github.com/solomonsealed/zarr-go v0.3.0 h1:llmWtar2JyhsCsspWHXaMCGkNem/vACp3upH/OYaPBs=
