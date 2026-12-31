@@ -9,9 +9,41 @@ import (
 )
 
 // Multiscales returns the dataset's multiscales layout, nil if it has
-// none.
+// none. If a level is one of the dataset's arrays, and the array has a
+// spatial:transform but the layout entry has none, Spatial holds the array's
+// properties: GDAL (3.13) stores the transform of the base level there.
 func (ds *Dataset) Multiscales() (*Multiscales, error) {
-	return ReadMultiscales(ds.Attributes)
+	m, err := ReadMultiscales(ds.Attributes)
+	if err != nil || m == nil {
+		return m, err
+	}
+	index := m.index()
+	for name, v := range ds.Variables {
+		i, ok := index[name]
+		if !ok || m.Layout[i].Attrs["spatial:transform"] != nil {
+			continue
+		}
+		l, attrs := &m.Layout[i], v.Attributes
+		if l.DerivedFrom == "" { // the group's transform is its base level's
+			for _, p := range ds.inherited() {
+				attrs = inheritConventions(attrs, p)
+			}
+		}
+		if s, err := ReadSpatial(attrs); err == nil && s != nil && s.Transform != nil {
+			l.Spatial = l.Spatial.Inherit(s)
+		}
+	}
+	return m, nil
+}
+
+// index returns the place of each asset in the layout, the first if it is
+// listed again.
+func (m *Multiscales) index() map[string]int {
+	out := make(map[string]int, len(m.Layout))
+	for i, l := range slices.Backward(m.Layout) {
+		out[l.Asset] = i
+	}
+	return out
 }
 
 // OpenLevel opens a level of the dataset's multiscales layout: the group
@@ -23,6 +55,14 @@ func (ds *Dataset) Multiscales() (*Multiscales, error) {
 // spatial:registration of the multiscales group, and the spatial
 // properties of the level's layout entry (its spatial:transform and
 // spatial:shape), unless the level's group or arrays set their own.
+//
+// A layout entry without a spatial:transform gives the level's place relative
+// to the level it is derived from, as GDAL (3.13) writes overviews. The
+// level's arrays then take the spatial dimensions, CRS and transform that
+// nothing else gives them from the first level along derived_from that has a
+// spatial:transform, or from the last if it is an array of the multiscales
+// group. The transform is scaled about the outer corner of the grid. It does
+// not count for a level with coordinates of its own.
 func (ds *Dataset) OpenLevel(ctx context.Context, l Level) (*Dataset, error) {
 	p := ds.Path
 	if l.Asset != "." {
@@ -43,9 +83,18 @@ func (ds *Dataset) OpenLevel(ctx context.Context, l Level) (*Dataset, error) {
 	if err != nil {
 		return nil, fmt.Errorf("geozarr: level %q: %w", l.Asset, err)
 	}
-	// The layout entry's spatial properties, declared as the multiscales
-	// group declares the convention; the group's own transform and shape
-	// are its base level's, not every level's.
+	level.parentAttrs = ds.levelParents(l)
+	if l.Attrs["spatial:transform"] == nil {
+		level.source = ds.sourceOf(l)
+	}
+	return level, nil
+}
+
+// levelParents returns the attributes the arrays of a level inherit from the
+// layout: the spatial properties of its entry, declared as the multiscales
+// group declares the convention, and the group's. The group's own transform
+// and shape are its base level's, not every level's.
+func (ds *Dataset) levelParents(l Level) []map[string]any {
 	entry := map[string]any{}
 	group := map[string]any{}
 	for k, v := range ds.Attributes {
@@ -61,20 +110,105 @@ func (ds *Dataset) OpenLevel(ctx context.Context, l Level) (*Dataset, error) {
 			entry[k] = v
 		}
 	}
-	level.parentAttrs = append([]map[string]any{entry, group}, ds.parentAttrs...)
-	return level, nil
+	return append([]map[string]any{entry, group}, ds.parentAttrs...)
 }
+
+// A levelSource is the level that locates one the layout only gives relative
+// to others.
+type levelSource struct {
+	ds     *Dataset // the multiscales group
+	level  Level
+	scales [][]float64 // from the level it locates to this one
+}
+
+// sourceOf finds the level that locates l along derived_from: the first with
+// a spatial:transform, else the last. It returns nil if a level on the way
+// has no usable scale, or a translation other than zero: GDAL ignores it, and
+// revisions of the convention differ on what it is measured in.
+func (ds *Dataset) sourceOf(l Level) *levelSource {
+	m, err := ds.Multiscales()
+	if err != nil || m == nil {
+		return nil
+	}
+	s, index := &levelSource{ds: ds}, m.index()
+	for {
+		i, ok := index[l.DerivedFrom]
+		if !ok || len(l.Scale) < 2 ||
+			slices.ContainsFunc(l.Scale, func(f float64) bool { return !usableSize(f) }) ||
+			slices.ContainsFunc(l.Translation, func(f float64) bool { return f != 0 }) {
+			return nil
+		}
+		delete(index, l.DerivedFrom) // so that a cycle ends
+		s.scales = append(s.scales, l.Scale)
+		l = m.Layout[i]
+		if l.DerivedFrom == "" || l.Spatial != nil && l.Spatial.Transform != nil {
+			s.level = l
+			return s
+		}
+	}
+}
+
+// grid returns what an array v of the level that s locates can take from s:
+// the dimensions (unless v's own, y and x, are known), the CRS, and the
+// transform with v's cells.
+func (s *levelSource) grid(ctx context.Context, v *Variable, y, x string) *Grid {
+	parents := s.ds.levelParents(s.level)
+	name := s.level.Asset
+	if name == "." {
+		name = v.Name
+	}
+	g := &Grid{}
+	if src := s.ds.Variables[name]; src != nil {
+		var err error
+		if g, err = s.ds.grid(ctx, src, append(parents[:1:1], s.ds.inherited()...)); err != nil {
+			return &Grid{YDim: y, XDim: x, crsErr: err, storedErr: err}
+		}
+	} else { // a group, of which only the layout is known here
+		attrs := map[string]any{}
+		for _, p := range parents {
+			attrs = inheritConventions(attrs, p)
+		}
+		g.Stored, g.storedErr = storedTransform(nil, nodeToPixel(attrs))
+	}
+	if x == "" && slices.Contains(v.Dims, g.YDim) && slices.Contains(v.Dims, g.XDim) {
+		y, x = g.YDim, g.XDim
+	}
+	out := &Grid{YDim: y, XDim: x, crs: g.crs, crsErr: g.crsErr}
+	t, err := g.Transform(false)
+	if err != nil {
+		out.storedErr = err
+		return out
+	}
+	if _, _, err := g.Resolution(false); err != nil {
+		return out // nothing locates s, and t is the identity
+	}
+	for _, f := range s.scales {
+		// A scale has a number for each of the array's dimensions, or for Y
+		// and X only.
+		iy, ix := 0, 1
+		if len(f) == len(v.Dims) && x != "" {
+			iy, ix = slices.Index(v.Dims, y), slices.Index(v.Dims, x)
+		} else if len(f) != 2 {
+			return out
+		}
+		t = t.Mul(scale(f[ix], f[iy]))
+	}
+	out.Stored = &t
+	return out
+}
+
+// usableSize reports whether a cell size or a scale is finite and positive.
+func usableSize(s float64) bool { return s > 0 && !math.IsInf(s, 1) }
 
 // cellSizes returns the cell size along X of each level, in CRS units (0
 // if unknown): from its spatial:transform, or else from the level it
 // derives from and the scale of its multiscales transform. Only finite,
 // positive sizes are known.
 func (m *Multiscales) cellSizes() []float64 {
-	usable := func(s float64) bool { return s > 0 && !math.IsInf(s, 1) }
 	sizes := make([]float64, len(m.Layout))
 	for i, l := range m.Layout {
 		if l.Spatial != nil && len(l.Spatial.Transform) == 6 {
-			if s := math.Hypot(l.Spatial.Transform[0], l.Spatial.Transform[3]); usable(s) {
+			if s := math.Hypot(l.Spatial.Transform[0], l.Spatial.Transform[3]); usableSize(s) {
 				sizes[i] = s
 			}
 		}
@@ -92,7 +226,7 @@ func (m *Multiscales) cellSizes() []float64 {
 			if j < 0 || sizes[j] == 0 {
 				continue
 			}
-			if s := sizes[j] * math.Abs(l.Scale[len(l.Scale)-1]); usable(s) {
+			if s := sizes[j] * math.Abs(l.Scale[len(l.Scale)-1]); usableSize(s) {
 				sizes[i] = s
 				changed = true
 			}

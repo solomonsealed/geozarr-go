@@ -440,6 +440,9 @@ point, as rasterio does.
 `Dataset.OpenLevel` opens a level's group, or the group of an array asset.
 The level's arrays inherit the georeferencing the layout gives it: the
 multiscales group's CRS and dimensions, and the level's `spatial:transform`.
+If the layout has no `spatial:transform` for the level, but only a `scale`
+and the level it is `derived_from`, as GDAL writes overviews, the arrays take
+the dimensions, CRS and scaled transform they lack from that level.
 
 `Multiscales.LevelFor` picks the coarsest level whose cells are no larger
 than a resolution. Cell sizes come from each level's transform, or from
