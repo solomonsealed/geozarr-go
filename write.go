@@ -71,6 +71,20 @@ type WriteOptions struct {
 // Variable names identify direct children of the group: they cannot contain
 // '/' or NUL, or be the name of a metadata document, such as "zarr.json".
 //
+// An append stores the new values first, beyond the length that the arrays
+// have, where no reader looks, and then the metadata, consolidated metadata
+// last. Readers that open the group by its consolidated metadata find the
+// old length, and then the new one. Others find arrays of different
+// lengths, which Open refuses, while the metadata of one array after
+// another is replaced. An append that fails leaves the group at its old
+// length, and can be repeated. If the program stops while the metadata is
+// replaced, or the store fails for good, some arrays can stay longer than
+// others: appending the same values again completes the append. Variables
+// without AppendDim are overwritten in place, once the new values are
+// stored. In an Icechunk session, which shows nothing before its commit,
+// each array grows before its values are stored, as xarray does it
+// everywhere.
+//
 // Rewriting a Zarr v3 group's attributes drops the consolidated metadata
 // in its zarr.json, as zarr-python does. The other consolidated metadata
 // that describes the written group (that of the groups above it, and a
@@ -101,6 +115,7 @@ func prepareWrite(ctx context.Context, store zarr.WritableStore, path string, ds
 
 type writer struct {
 	store  zarr.WritableStore
+	stage  *stage // what store is during an append, unless it is a zarr.DirDeleter
 	path   string
 	ds     *DatasetSpec
 	mode   string
@@ -170,6 +185,11 @@ func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *Wri
 	_, lists := store.(zarr.ListableStore)
 	_, clears := store.(zarr.DirDeleter)
 	w.empty = mode == "w" && (lists || clears) // it is cleared first
+	if w.opts.AppendDim != "" && !clears {
+		// Icechunk's store, a DirDeleter, refuses chunks outside an array, and
+		// shows nothing before the commit.
+		w.stage, w.store = newStage(store)
+	}
 	w.format = w.opts.ZarrFormat
 	if w.format == 0 {
 		w.format = 3
@@ -305,6 +325,9 @@ func (w *writer) prepare(ctx context.Context) error {
 		}
 		w.vars = append(w.vars, wv)
 	}
+	if err := w.resume(ctx); err != nil {
+		return err
+	}
 	if err := w.checkDims(); err != nil {
 		return err
 	}
@@ -329,6 +352,11 @@ func (w *writer) apply(ctx context.Context) error {
 			return err
 		}
 	}
+	if w.stage != nil {
+		// Readers see at once what replaces values in place, so it goes last.
+		inPlace := func(wv *writeVar) int { return b2i(wv.arr != nil && wv.resize == nil) }
+		slices.SortStableFunc(w.vars, func(a, b *writeVar) int { return inPlace(a) - inPlace(b) })
+	}
 	for _, wv := range w.vars {
 		if err := w.setVariable(ctx, wv); err != nil {
 			return fmt.Errorf("%w (variable %q)", err, wv.name)
@@ -339,9 +367,20 @@ func (w *writer) apply(ctx context.Context) error {
 	}
 	// The summaries below the root first: consolidating the root reads
 	// them in zarr-go before v0.1.0.
+	if w.stage != nil {
+		w.stage.err = nil
+	}
 	err := w.refreshSummaries(ctx, w.consolidate)
 	if err == nil && w.consolidate {
 		_, err = zarr.ConsolidateMetadata(ctx, w.store, "")
+	}
+	if w.stage != nil {
+		if err != nil && w.stage.err != nil {
+			return fmt.Errorf("geozarr: consolidating the store's metadata: %w", err)
+		}
+		if err := w.stage.publish(ctx, w.path); err != nil {
+			return err
+		}
 	}
 	if err != nil {
 		// Another node of the store, which zarr-go cannot read, is enough.
@@ -407,7 +446,7 @@ func (w *writer) openGroup(ctx context.Context) error {
 			return err
 		default:
 			w.format = g.ZarrFormat()
-			ds, err := Open(ctx, StoreSource(w.store), w.path)
+			ds, err := open(ctx, StoreSource(w.store), w.path, w.opts.AppendDim)
 			if err != nil {
 				return err
 			}
@@ -751,14 +790,16 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 	}
 	// A node that is not one of the group's variables, such as a subgroup,
 	// can be in the way.
-	if err := w.checkFree(ctx, ev.name); err != nil {
-		return nil, err
+	taken := w.checkFree(ctx, ev.name)
+	if taken != nil && (w.stage == nil || !errors.Is(taken, zarr.ErrExists)) {
+		return nil, taken
 	}
 	if wv.spec, err = w.arraySpec(ev, nd, fill); err != nil {
 		return nil, err
 	}
 	wv.opts = w.arrayOptions(ev)
-	scratch, err := zarr.CreateArray(ctx, zarr.NewMemoryStore(), wv.path, wv.spec, &zarr.CreateOptions{Options: *wv.opts})
+	mem := zarr.NewMemoryStore()
+	scratch, err := zarr.CreateArray(ctx, mem, wv.path, wv.spec, &zarr.CreateOptions{Options: *wv.opts})
 	if err != nil {
 		return nil, err
 	}
@@ -777,6 +818,15 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 			dims[i] = d
 		}
 		wv.attrs.Set("_ARRAY_DIMENSIONS", dims)
+	}
+	if taken != nil {
+		// It can be the array itself, from an append that was interrupted.
+		if err := (&writer{store: mem, format: w.format}).writeAttrs(ctx, wv.path, wv.attrs); err != nil {
+			return nil, err
+		}
+		if !w.stage.forget(ctx, mem, wv.path) {
+			return nil, taken
+		}
 	}
 	return wv, nil
 }
