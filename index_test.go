@@ -35,6 +35,72 @@ func coordDataset(t *testing.T, x *zarr.NDArray, values ...int32) *geo.Dataset {
 	return ds
 }
 
+// Read takes slices with negative steps in any dimension, and counts the
+// dimensions from the last one after an Ellipsis, as NumPy does.
+func TestReadNegativeSteps(t *testing.T) {
+	ctx := context.Background()
+	values := make([]int32, 2*3*4*5)
+	for i := range values {
+		values[i] = int32(i)
+	}
+	a, err := zarr.FromSlice([]uint64{2, 3, 4, 5}, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := zarr.NewMemoryStore()
+	spec := &geo.DatasetSpec{Variables: []*geo.VariableSpec{{Name: "v", Dims: []string{"time", "level", "lat", "lon"}, Data: &geo.Data{Values: a}}}}
+	if err := geo.Write(ctx, s, "", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := geo.Open(ctx, geo.StoreSource(s), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, dots, step := zarr.All(), zarr.Ellipsis, zarr.SliceStep
+	for _, c := range []struct {
+		name  string
+		sel   []zarr.DimSelector
+		shape []uint64
+		// The positions selected in each dimension.
+		time, level, lat, lon []int
+	}{
+		{"[..., -1:-6:-1]", []zarr.DimSelector{dots, step(-1, -6, -1)}, []uint64{2, 3, 4, 5}, []int{0, 1}, []int{0, 1, 2}, []int{0, 1, 2, 3}, []int{4, 3, 2, 1, 0}},
+		{"[..., -1:-5:-2, :]", []zarr.DimSelector{dots, step(-1, -5, -2), all}, []uint64{2, 3, 2, 5}, []int{0, 1}, []int{0, 1, 2}, []int{3, 1}, []int{0, 1, 2, 3, 4}},
+		{"[1, ..., -1:-6:-1]", []zarr.DimSelector{zarr.Index(1), dots, step(-1, -6, -1)}, []uint64{3, 4, 5}, []int{1}, []int{0, 1, 2}, []int{0, 1, 2, 3}, []int{4, 3, 2, 1, 0}},
+		{"[-1:-3:-1, ..., 3:0:-2]", []zarr.DimSelector{step(-1, -3, -1), dots, step(3, 0, -2)}, []uint64{2, 3, 4, 2}, []int{1, 0}, []int{0, 1, 2}, []int{0, 1, 2, 3}, []int{3, 1}},
+		{"[..., 2, -1:-6:-1]", []zarr.DimSelector{dots, zarr.Index(2), step(-1, -6, -1)}, []uint64{2, 3, 5}, []int{0, 1}, []int{0, 1, 2}, []int{2}, []int{4, 3, 2, 1, 0}},
+		{"[:, :, :, ..., 9:-3:-1]", []zarr.DimSelector{all, all, all, dots, step(9, -3, -1)}, []uint64{2, 3, 4, 2}, []int{0, 1}, []int{0, 1, 2}, []int{0, 1, 2, 3}, []int{4, 3}},
+		{"[-1:-3:-1, ...]", []zarr.DimSelector{step(-1, -3, -1), dots}, []uint64{2, 3, 4, 5}, []int{1, 0}, []int{0, 1, 2}, []int{0, 1, 2, 3}, []int{0, 1, 2, 3, 4}},
+		{"[:, 1:-4:-1, 3]", []zarr.DimSelector{all, step(1, -4, -1), zarr.Index(3)}, []uint64{2, 2, 5}, []int{0, 1}, []int{1, 0}, []int{3}, []int{0, 1, 2, 3, 4}},
+	} {
+		var want []float64
+		for _, i := range c.time {
+			for _, j := range c.level {
+				for _, k := range c.lat {
+					for _, l := range c.lon {
+						want = append(want, float64(((i*3+j)*4+k)*5+l))
+					}
+				}
+			}
+		}
+		d, err := ds.Variable("v").Read(ctx, c.sel...)
+		if err != nil {
+			t.Errorf("v%s: %v", c.name, err)
+			continue
+		}
+		if got, err := d.Float64s(); err != nil || !slices.Equal(d.Shape, c.shape) || !slices.Equal(got, want) {
+			t.Errorf("v%s = %v of shape %v, %v; want %v of shape %v", c.name, got, d.Shape, err, want, c.shape)
+		}
+	}
+	// zarr-go's errors, and no other, for selections of too many dimensions.
+	for _, sel := range [][]zarr.DimSelector{{dots, all, all, all, all, step(-1, -6, -1)}, {dots, step(-1, -3, -1), dots}} {
+		_, want := ds.Variable("v").Array.Get(ctx, sel...)
+		if _, err := ds.Variable("v").Read(ctx, sel...); err == nil || want == nil || err.Error() != want.Error() {
+			t.Errorf("Read(%v): %v, want %v", sel, err, want)
+		}
+	}
+}
+
 // selected selects labels of x and reads v.
 func selected(ctx context.Context, ds *geo.Dataset, label any, opts *geo.SelOptions) ([]float64, error) {
 	sel, err := ds.Sel(ctx, map[string]any{"x": label}, opts)
