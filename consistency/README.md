@@ -124,7 +124,8 @@ The COG comparison uses coordinate tolerances. The compressor test uses
 fixed integer and exactly representable floating-point samples. The answers
 of `TestGrids` for grid mappings that are not coordinates were also recorded
 there: transforms and bounds are Python's own arithmetic, the same on every
-platform, and points are compared with a tolerance.
+platform, and points are compared with a tolerance. So were those of
+`TestWriteCalendarNames`, whose times are whole and quarter days.
 
 ## What is covered
 
@@ -143,6 +144,7 @@ platform, and points are compared with a tolerance.
 | `TestWriteDatasets` | `Dataset.to_zarr` of random datasets, Zarr v2 and v3, at the root and in subgroups: every NumPy type and cftime dates, random attributes, and random encodings (CF: units, calendars, `dtype`, `scale_factor`, `add_offset`, `_FillValue`, `missing_value`, `_Unsigned`, `coordinates`; Zarr: chunks, shards, codecs, fill values), and datasets both refuse. Also datasets whose coordinates are named after one of their dimensions but have two. |
 | `TestWriteV2Compressors` | Zarr v2 writes through xarray and Go, including partial edge chunks. BZ2 at levels 1 and 9 must produce identical chunk bytes. LZMA in XZ and LZMA Alone format must decode to the same values. xarray also opens the Go-written dataset. |
 | `TestWriteAppend` | Appending along a dimension and writing regions (modes `a`, `a-`, `r+`) to stores written before, step by step. |
+| `TestWriteCalendarNames` | Writing and appending times with the names of calendars that the two tests above leave out: `gregorian`, `365_day`, `366_day`, and names in capitals, in the encoding and in the dates. |
 | `TestWriteGeoreferencing` | rioxarray's `write_crs` and `write_transform` (the CF convention and `Convention.ZARR`, named grid mappings) on random datasets, with built-in codes and CF grid mappings of every kind, then `to_zarr`. |
 | `TestWritePyramids` | Multiscales pyramids of random datasets (floats over many magnitudes with NaN and infinities, every integer type, regular, irregular and integer coordinates, extra dimensions), `nearest` and `average`, factors 2 to 12, with random georeferencing: levels as xarray's `coarsen` computes them, the group's attributes as zarr-cm inserts them, written with `to_zarr`. |
 | `TestWriteIcechunk` | Datasets and pyramids written to new Icechunk repositories and committed, by `icechunksrc` and by `icechunk.xarray.to_icechunk`: the same nodes, chunks and values. icechunk-python also reads Go's repository, and finds what it finds in its own. |
