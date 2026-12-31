@@ -369,6 +369,7 @@ func (w *writer) applyNodes(ctx context.Context) error {
 		if err := w.setVariable(ctx, wv); err != nil {
 			return fmt.Errorf("%w (variable %q)", err, wv.name)
 		}
+		wv.nd = nil // written: its memory can be used for others
 	}
 	return nil
 }
@@ -813,7 +814,7 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 	}
 	wv.opts = w.arrayOptions(ev)
 	mem := zarr.NewMemoryStore()
-	scratch, err := zarr.CreateArray(ctx, mem, wv.path, wv.spec, &zarr.CreateOptions{Options: *wv.opts})
+	scratch, err := zarr.CreateArray(ctx, trialStore{MemoryStore: mem}, wv.path, wv.spec, &zarr.CreateOptions{Options: *wv.opts})
 	if err != nil {
 		return nil, err
 	}
@@ -1012,13 +1013,37 @@ func encodingChunks(x any, ndim int) ([]uint64, error) {
 	return nil, fmt.Errorf("geozarr: zarr chunk sizes specified in encoding['chunks'] must be an int or a tuple of ints, found %v", x)
 }
 
-// ndarray returns the encoded values as a zarr-go array.
+// ndarray returns the encoded values as a zarr-go array: that of the caller
+// if the encoding does not change them.
 func (v *encVar) ndarray() (*zarr.NDArray, error) {
-	if v.nd != nil {
+	switch {
+	case v.nd != nil && len(v.changes) == 0:
 		return v.nd, nil
-	}
-	if v.col == nil {
+	case v.col == nil:
 		return nil, fmt.Errorf("geozarr: variable %q has values Go cannot store", v.name)
+	case v.nd == nil:
+		return v.col.ndarray(v.shape)
 	}
-	return v.col.ndarray(v.shape)
+	zt, err := v.col.dt.zarrType()
+	if err != nil {
+		return nil, err
+	}
+	in, n, from, to := v.nd.Data, v.nd.Len(), v.nd.DataType.Size, v.col.dt.size
+	out := make([]byte, n*to)
+	block := &zarr.NDArray{Shape: []uint64{0}, DataType: v.nd.DataType}
+	var c column
+	for i := 0; i < n; i += blockSize {
+		k := min(blockSize, n-i)
+		block.Shape[0], block.Data = uint64(k), in[i*from:(i+k)*from]
+		if err := c.load(block, dtypeOf(v.nd.DataType)); err != nil {
+			return nil, err
+		}
+		for _, change := range v.changes {
+			if err := change(&c); err != nil {
+				return nil, err
+			}
+		}
+		c.store(out[i*to:])
+	}
+	return &zarr.NDArray{Shape: v.shape, DataType: zt, Data: out}, nil
 }
