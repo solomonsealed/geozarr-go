@@ -17,8 +17,8 @@
 //     dataset's and the first band's), band descriptions and units are
 //     attributes, as rioxarray reads them.
 //   - x and y, the coordinates of the pixel centres, for a transform
-//     without rotation; band, the band numbers from 1, for more than one
-//     band.
+//     without rotation, computed when they are read; band, the band
+//     numbers from 1, for more than one band.
 //   - spatial_ref, the grid mapping rioxarray writes: the transform
 //     (GeoTransform), with PixelIsPoint files shifted as GDAL shifts them,
 //     and the CRS of the GeoKeys.
@@ -325,11 +325,11 @@ func levelGroup(img *geotiff.Image, c *common) (*group, error) {
 	if err := add(DataName, spec, tiles); err != nil {
 		return nil, err
 	}
-	if xs, ys, ok := coords(t, w, h); ok {
-		if err := add("x", vector("x", "float64", w), float64Chunk(xs)); err != nil {
+	if x, y, ok := coords(t, w, h); ok {
+		if err := add("x", x.spec("x"), x); err != nil {
 			return nil, err
 		}
-		if err := add("y", vector("y", "float64", h), float64Chunk(ys)); err != nil {
+		if err := add("y", y.spec("y"), y); err != nil {
 			return nil, err
 		}
 	}
@@ -353,40 +353,53 @@ func vector(dim, dtype string, n int) zarr.ArraySpec {
 // affine_to_coords computes them from a transform that keeps the axes
 // apart (affine's is_rectilinear) without rotating them: of t ∘
 // translation(0.5, 0.5), at each column and row.
-func coords(t geozarr.Affine, w, h int) (xs, ys []float64, ok bool) {
+func coords(t geozarr.Affine, w, h int) (x, y axis, ok bool) {
 	const eps = 1e-5 // affine's EPSILON
 	a, b, c, d, e, f := t[0], t[1], t[2], t[3], t[4], t[5]
 	rectilinear := math.Abs(a) < eps && math.Abs(e) < eps || math.Abs(d) < eps && math.Abs(b) < eps
 	if !rectilinear || b == d && b != 0 {
-		return nil, nil, false
+		return axis{}, axis{}, false
 	}
-	// affine's __matmul__, term by term: t @ Affine.translation(0.5, 0.5).
-	a1, b1, c1 := float64(a*1)+float64(b*0), float64(a*0)+float64(b*1), float64(float64(a*0.5)+float64(b*0.5))+c
-	d1, e1, f1 := float64(d*1)+float64(e*0), float64(d*0)+float64(e*1), float64(float64(d*0.5)+float64(e*0.5))+f
-	xs, ys = make([]float64, w), make([]float64, h)
-	for i := range xs {
-		xs[i] = float64(float64(float64(i)*a1)+float64(0*b1)) + c1
-	}
-	for j := range ys {
-		ys[j] = float64(float64(0*d1)+float64(float64(j)*e1)) + f1
-	}
-	return xs, ys, true
+	// affine's __matmul__: t @ Affine.translation(0.5, 0.5).
+	x = axis{n: w, step: a, first: float64(float64(a*0.5)+float64(b*0.5)) + c}
+	y = axis{n: h, step: e, first: float64(float64(d*0.5)+float64(e*0.5)) + f}
+	return x, y, true
 }
 
-// float64Chunk and int64Chunk are the one chunk of a small array.
-type (
-	float64Chunk []float64
-	int64Chunk   []int64
-)
+// An axis is the coordinates of n pixel centres, a step apart. They are
+// computed when they are read, a chunk at a time, because a file of a few
+// bytes can claim 2^31 - 1 columns and rows.
+type axis struct {
+	n           int
+	step, first float64
+}
 
-func (c float64Chunk) GetChunk(_ context.Context, _ []uint64, r zarr.ByteRange) ([]byte, bool, error) {
-	b := make([]byte, 8*len(c))
-	for i, v := range c {
+// axisChunk is the most coordinates in a chunk.
+const axisChunk = 1 << 16
+
+func (a axis) spec(dim string) zarr.ArraySpec {
+	s := vector(dim, "float64", a.n)
+	s.ChunkShape = []uint64{uint64(min(a.n, axisChunk))}
+	return s
+}
+
+func (a axis) GetChunk(_ context.Context, coords []uint64, r zarr.ByteRange) ([]byte, bool, error) {
+	size := min(a.n, axisChunk)
+	if len(coords) != 1 || coords[0] > uint64((a.n-1)/size) {
+		return nil, false, fmt.Errorf("cogsrc: chunk %v outside the coordinates", coords)
+	}
+	start := int(coords[0]) * size
+	b := make([]byte, 8*size)
+	for i := range min(size, a.n-start) {
+		v := float64(float64(start+i)*a.step) + a.first
 		binary.LittleEndian.PutUint64(b[8*i:], math.Float64bits(v))
 	}
 	data, err := r.Slice(b)
 	return data, err == nil, err
 }
+
+// int64Chunk is the one chunk of a small array.
+type int64Chunk []int64
 
 func (c int64Chunk) GetChunk(_ context.Context, _ []uint64, r zarr.ByteRange) ([]byte, bool, error) {
 	b := make([]byte, 8*len(c))

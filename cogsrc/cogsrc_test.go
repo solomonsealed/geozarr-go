@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -421,6 +422,81 @@ func TestFillValue(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s nodata %q: %#v, want %#v", c.dtype, c.text, got, c.want)
+		}
+	}
+}
+
+// emptyTIFF is a TIFF that says it holds one strip of w × h uint8 pixels.
+// It ends after its only directory.
+func emptyTIFF(w, h int) []byte {
+	le := binary.LittleEndian
+	entries := [][2]uint32{{256, uint32(w)}, {257, uint32(h)}, {258, 8}, {259, 1}, {262, 1}, {273, 8}, {277, 1}, {279, 1}}
+	b := le.AppendUint32([]byte("II*\x00"), 8)
+	b = le.AppendUint16(b, uint16(len(entries)))
+	for _, e := range entries {
+		b = le.AppendUint16(le.AppendUint16(b, uint16(e[0])), 4) // one LONG
+		b = le.AppendUint32(le.AppendUint32(b, 1), e[1])
+	}
+	return le.AppendUint32(b, 0)
+}
+
+func openEmptyTIFF(t *testing.T, w, h int) *geozarr.Dataset {
+	t.Helper()
+	ctx := context.Background()
+	st := zarr.NewMemoryStore()
+	if err := st.Set(ctx, "a.tif", emptyTIFF(w, h)); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := Open(ctx, st, "a.tif", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ds
+}
+
+// Opening a file and finding its grid take memory for what the file holds,
+// not for the width and height it claims.
+func TestClaimedSize(t *testing.T) {
+	// 160 MB of coordinates, and only then 32 GiB of them, which would kill
+	// the test.
+	for _, n := range []int{10_000_000, math.MaxInt32} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		g, err := openEmptyTIFF(t, n, n).Grid(context.Background(), DataName)
+		runtime.ReadMemStats(&after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mib := (after.TotalAlloc - before.TotalAlloc) >> 20; mib > 16 {
+			t.Fatalf("a file of %d bytes that claims %d × %d pixels takes %d MiB", len(emptyTIFF(n, n)), n, n, mib)
+		}
+		if l, b, r, tp, err := g.Bounds(true); err != nil || l != 0 || b != 0 || r != float64(n) || tp != float64(n) {
+			t.Errorf("%d × %d pixels: bounds %v, %v, %v, %v, %v", n, n, l, b, r, tp, err)
+		}
+	}
+}
+
+// The coordinates of an image wider than a chunk of them are all of its
+// pixels' centres.
+func TestWideCoordinates(t *testing.T) {
+	const w, h = 3*axisChunk + 5, axisChunk + 1
+	ds := openEmptyTIFF(t, w, h)
+	for name, n := range map[string]int{"x": w, "y": h} {
+		d, err := ds.Variable(name).Read(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.Float64s()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != n {
+			t.Fatalf("%s has %d values, want %d", name, len(got), n)
+		}
+		for i, v := range got {
+			if v != float64(i)+0.5 {
+				t.Fatalf("%s[%d] = %v, want %v", name, i, v, float64(i)+0.5)
+			}
 		}
 	}
 }
