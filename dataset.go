@@ -81,10 +81,16 @@ func (v *Variable) Decoder() *Decoder { return v.decoder }
 // it accepts slices with negative steps, as xarray does.
 func (v *Variable) Read(ctx context.Context, sel ...zarr.DimSelector) (*Data, error) {
 	sel = append([]zarr.DimSelector(nil), sel...)
+	dim := 0 // the dimension s selects from
 	for i, s := range sel {
-		if sl, ok := s.(zarr.SliceSelector); ok && sl.Step < 0 && i < len(v.Shape) {
-			sel[i] = zarr.Indices(sliceIndices(sl, int64(v.Shape[i]))...)
+		if s == zarr.Ellipsis {
+			dim = len(v.Shape) - len(sel[i+1:]) // what follows is for the last ones
+			continue
 		}
+		if sl, ok := s.(zarr.SliceSelector); ok && sl.Step < 0 && dim >= 0 && dim < len(v.Shape) {
+			sel[i] = zarr.Indices(sliceIndices(sl, int64(v.Shape[dim]))...)
+		}
+		dim++
 	}
 	nd, err := v.Array.Get(ctx, sel...)
 	if err != nil {
