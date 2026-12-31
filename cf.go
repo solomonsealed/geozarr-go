@@ -314,13 +314,7 @@ func (s scalar) encodingValue() any {
 	case s.null:
 		return nil
 	case s.i != nil:
-		if s.i.IsInt64() {
-			return s.i.Int64()
-		}
-		if s.i.IsUint64() {
-			return s.i.Uint64()
-		}
-		return s.i.String()
+		return exactInt(s.i)
 	case s.dt.kind == 'f':
 		return s.f
 	case s.dt.kind == 'b':

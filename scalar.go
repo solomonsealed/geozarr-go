@@ -127,7 +127,9 @@ func ravel(v any) ([]scalar, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.weak = false // np.ravel makes NumPy scalars of Python ones
+	// np.ravel makes NumPy scalars of Python ones, but for an integer beyond
+	// 64 bits, such as 100000000000000000000 for 1e20.
+	s.weak = s.dt == dtObject
 	return []scalar{s}, nil
 }
 

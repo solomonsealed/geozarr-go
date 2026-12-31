@@ -502,6 +502,9 @@ func allcloseOrEquiv(a, b any) bool {
 	if math.IsNaN(x) || math.IsNaN(y) {
 		return math.IsNaN(x) && math.IsNaN(y)
 	}
+	if math.IsInf(x, 0) || math.IsInf(y, 0) {
+		return x == y
+	}
 	return math.Abs(x-y) <= 1e-8+1e-5*math.Abs(y)
 }
 
@@ -708,10 +711,7 @@ func attrValue(x any) (any, error) {
 	case s.null:
 		return nil, nil
 	case s.i != nil:
-		if s.i.IsInt64() {
-			return s.i.Int64(), nil
-		}
-		return s.i.String(), nil
+		return exactInt(s.i), nil
 	case s.dt.kind == 'f':
 		return s.f, nil
 	case s.dt.kind == 'b':
@@ -738,13 +738,10 @@ func fillValueCoder(x any, dt dtype) (any, error) {
 	case 'i', 'u':
 		switch {
 		case s.i != nil:
-			if s.i.IsInt64() {
-				return s.i.Int64(), nil
-			}
-			return s.i.String(), nil
+			return exactInt(s.i), nil
 		case s.dt.kind == 'f' && !math.IsNaN(s.f) && !math.IsInf(s.f, 0):
-			n, _ := new(big.Float).SetFloat64(math.Trunc(s.f)).Int(nil)
-			return n.Int64(), nil
+			n, _ := new(big.Float).SetFloat64(s.f).Int(nil)
+			return exactInt(n), nil
 		}
 		return nil, fmt.Errorf("geozarr: failed to encode fill_value: expected int or float for dtype %s, got %v", dt, s)
 	case 'f':
