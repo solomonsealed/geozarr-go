@@ -303,7 +303,8 @@ Each variable's `Read` and `ReadRegion` decode values as
 - times with pandas' nanosecond rules, or cftime's in the `standard`,
   `proleptic_gregorian`, `julian`, `noleap`, `all_leap`, `360_day` and
   `tai` calendars (returned as `Date` values when they do not fit
-  `datetime64[ns]`);
+  `datetime64[ns]`), counted from a reference date with any offset the CF
+  conventions allow (`hours since 2000-01-01 00:00 -6:00`);
 - timedeltas and booleans.
 
 `Sel` looks labels up as `Dataset.sel` does through pandas indexes:

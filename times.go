@@ -110,51 +110,109 @@ func pyStrOf(v any) string {
 	return fmt.Sprint(v)
 }
 
-// isoDate is the subset of what pandas.Timestamp parses that CF reference
-// dates use: ISO 8601 dates with optional time and UTC offset.
-var isoDate = regexp.MustCompile(`^([+-]?\d{4,})-(\d{1,2})-(\d{1,2})` +
-	`(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?)?)?` +
-	`\s*(Z|UTC|[+-]\d{2}(?::?\d{2})?)?$`)
+// refDateForms are the forms of the reference date in time units: that of
+// the CF conventions (section 4.4.1), and others that pandas.Timestamp
+// reads. The groups are year, month, day, hour, minute, second, fraction,
+// AM or PM, and offset. Only the first form takes years before 1000, because
+// unpackTimeUnits makes a year of the first number in 1/2/03.
+var refDateForms = [...]*regexp.Regexp{
+	regexp.MustCompile(`^([+-]?\d+)-(\d{1,2})-(\d{1,2})` + refClock + refOffset),    // 2000-1-2 6:30:15.5 -6:00
+	regexp.MustCompile(`^([1-9]\d{3})/(\d{1,2})/(\d{1,2})` + refClock + refOffset),  // 2000/1/2 6:30 PM
+	regexp.MustCompile(`^(\d{4})-(\d{1,2})-(\d{1,2})` + refPackedClock + refOffset), // 2000-01-02T063015
+	regexp.MustCompile(`^(\d{4})(\d\d)(\d\d)` + refPackedClock + refOffset),         // 20000102T063015-0600
+	regexp.MustCompile(`^([1-9]\d{3})-(\d{1,2})()()()()()()()$`),                    // 2000-1
+}
 
-// refTimestamp parses a reference date as pandas.Timestamp does,
-// returning nanoseconds since 1970 (UTC). ok is false if it does not
-// parse or is outside datetime64[ns].
-func refTimestamp(ref string) (int64, bool) {
-	m := isoDate.FindStringSubmatch(strings.TrimSpace(ref))
-	if m == nil {
-		return 0, false
+const (
+	refClock = `(?:(?:[Tt]|,?\s+)(\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:[.,](\d*))?)?)?` +
+		`(?:\s*([AaPp])[Mm]?)?)?`
+	refPackedClock = `(?:[Tt ](\d\d)(?::?(\d\d)(?::?(\d\d)(?:[.,](\d*))?)?)?)?()`
+	// The conventions write an offset as 6, 5:30, 530 or 0530, with a sign or
+	// without.
+	refOffset = `(?:\s*(Z|z|UTC|GMT|(?:[+-]|\b)\d{1,2}(?::\d{1,2}|\d\d)?))?$`
+)
+
+// A refDate is the reference date of time units, in their calendar.
+type refDate struct {
+	year, month, day            int
+	hour, minute, second, nanos int
+	hasOffset                   bool
+	offset                      int // minutes east of UTC
+}
+
+// parseRefDate reads a reference date, in any calendar. ok is false if it
+// has none of refDateForms.
+func parseRefDate(ref string) (d refDate, ok bool) {
+	ref = strings.TrimSpace(ref)
+	for _, form := range refDateForms {
+		m := form.FindStringSubmatch(ref)
+		if m == nil || m[5] == "" && m[9] != "" && '0' <= m[9][0] && m[9][0] <= '9' {
+			continue // without minutes before it, the 0630 of 2000-01-02 0630 is a time
+		}
+		return newRefDate(m[1:])
 	}
-	num := func(s string) int64 {
-		n, _ := strconv.ParseInt(s, 10, 64)
+	return refDate{}, false
+}
+
+// newRefDate makes a reference date of its parts, as refDateForms orders
+// them.
+func newRefDate(parts []string) (d refDate, ok bool) {
+	ok = true
+	num := func(s string, absent int) int {
+		if s == "" {
+			return absent
+		}
+		n, err := strconv.Atoi(s)
+		ok = ok && err == nil
 		return n
 	}
-	year, month, day := num(m[1]), num(m[2]), num(m[3])
-	hour, minute, sec := num(m[4]), num(m[5]), num(m[6])
-	if month < 1 || month > 12 || day < 1 || day > int64(monthDays[b2i(gregorianLeap(year))][month-1]) || hour > 23 || minute > 59 || sec > 59 {
+	d = refDate{
+		year: num(parts[0], 0), month: num(parts[1], 1), day: num(parts[2], 1),
+		hour: num(parts[3], 0), minute: num(parts[4], 0), second: num(parts[5], 0),
+		nanos: num((parts[6] + "000000000")[:9], 0),
+	}
+	if half := strings.ToUpper(parts[7]); half != "" && d.hour <= 12 {
+		if d.hour %= 12; half == "P" {
+			d.hour += 12
+		}
+	}
+	if offset := parts[8]; offset != "" {
+		hours, minutes, colon := strings.Cut(strings.Trim(offset, "ZzUTCGM+-"), ":")
+		if n := len(hours); !colon && n > 2 {
+			hours, minutes = hours[:n-2], hours[n-2:]
+		}
+		d.hasOffset, d.offset = true, num(hours, 0)*60+num(minutes, 0)
+		if offset[0] == '-' {
+			d.offset = -d.offset
+		}
+	}
+	return d, ok
+}
+
+// unix returns d in seconds since 1970 (UTC), without its fraction. ok is
+// false for a date that a Python datetime cannot hold: it has the years 1
+// to 9999 of the Gregorian calendar.
+func (d refDate) unix() (sec int64, ok bool) {
+	if d.year < 1 || d.year > 9999 || d.month < 1 || d.month > 12 || d.day < 1 || d.day > monthDays[b2i(gregorianLeap(int64(d.year)))][d.month-1] || d.hour > 23 || d.minute > 59 || d.second > 59 {
 		return 0, false
 	}
-	var frac int64
-	if f := m[7]; f != "" {
-		if len(f) > 9 {
-			f = f[:9]
-		}
-		frac = num(f + strings.Repeat("0", 9-len(f)))
+	days := gregorianDay(int64(d.year), d.month, d.day) - gregorianDay(1970, 1, 1)
+	return days*86400 + int64(d.hour*3600+d.minute*60+d.second-d.offset*60), true
+}
+
+// refTimestamp returns a reference date in nanoseconds since 1970 (UTC). ok
+// is false if parseRefDate cannot read it, or it is outside datetime64[ns].
+func refTimestamp(ref string) (int64, bool) {
+	d, ok := parseRefDate(ref)
+	if !ok {
+		return 0, false
 	}
-	var offset int64 // minutes east of UTC
-	if tz := m[8]; tz != "" && tz != "Z" && tz != "UTC" {
-		digits := strings.ReplaceAll(tz[1:], ":", "")
-		offset = num(digits[:2]) * 60
-		if len(digits) == 4 {
-			offset += num(digits[2:])
-		}
-		if tz[0] == '-' {
-			offset = -offset
-		}
+	sec, ok := d.unix()
+	if !ok {
+		return 0, false
 	}
-	days := gregorianDay(year, int(month), int(day)) - gregorianDay(1970, 1, 1)
-	secs := new(big.Int).SetInt64(days*86400 + hour*3600 + minute*60 + sec - offset*60)
-	ns := secs.Mul(secs, big.NewInt(1e9))
-	ns.Add(ns, big.NewInt(frac))
+	ns := new(big.Int).Mul(big.NewInt(sec), big.NewInt(1e9))
+	ns.Add(ns, big.NewInt(int64(d.nanos)))
 	if !ns.IsInt64() || ns.Int64() == nat {
 		return 0, false
 	}
