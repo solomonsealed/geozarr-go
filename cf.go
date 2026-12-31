@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strings"
 
 	zarr "github.com/solomonsealed/zarr-go"
@@ -111,15 +112,7 @@ func (d *Decoder) plan() error {
 		v   any
 	}
 	var raws []rawFill
-	var encoded []scalar
-	addFill := func(s scalar) {
-		for _, e := range encoded {
-			if fillEqual(e, s) {
-				return
-			}
-		}
-		encoded = append(encoded, s)
-	}
+	encoded := fillSet{has: map[string]bool{}}
 	for _, key := range []string{"missing_value", "_FillValue"} {
 		v, ok := attrs[key]
 		if !ok {
@@ -144,7 +137,7 @@ func (d *Decoder) plan() error {
 		}
 		raws = append(raws, rawFill{key, v})
 		for _, s := range kfill {
-			addFill(s)
+			encoded.add(s)
 		}
 	}
 	_, hasUnsigned := attrs["_Unsigned"]
@@ -172,10 +165,10 @@ func (d *Decoder) plan() error {
 					if err != nil {
 						return err
 					}
-					if encoded, err = removeFill(encoded, rawFV); err != nil {
+					if err := encoded.remove(rawFV); err != nil {
 						return err
 					}
-					addFill(nf)
+					encoded.add(nf)
 				}
 				d.unsigned, cur = t, t
 			case cur.kind == 'u' && us == "false":
@@ -185,15 +178,15 @@ func (d *Decoder) plan() error {
 					if err != nil {
 						return err
 					}
-					if encoded, err = removeFill(encoded, rawFV); err != nil {
+					if err := encoded.remove(rawFV); err != nil {
 						return err
 					}
-					addFill(nf)
+					encoded.add(nf)
 				}
 				d.unsigned, cur = t, t
 			}
 		}
-		if len(encoded) > 0 {
+		if len(encoded.values) > 0 {
 			_, hasScale := attrs["scale_factor"]
 			_, hasOffset := attrs["add_offset"]
 			switch tl := timeLike(attrs["units"]); {
@@ -212,7 +205,7 @@ func (d *Decoder) plan() error {
 				}
 				d.maskType = t
 			}
-			d.masked, d.maskFills, cur = true, encoded, d.maskType
+			d.masked, d.maskFills, cur = true, encoded.values, d.maskType
 		}
 	}
 
@@ -334,14 +327,26 @@ func (s scalar) encodingValue() any {
 	return s.s
 }
 
-// fillEqual is Python's == between two fill values (for xarray's set).
-func fillEqual(a, b scalar) bool {
-	if a.dt.kind == 'U' || b.dt.kind == 'U' {
-		return a.dt.kind == b.dt.kind && a.s == b.s
+// A fillSet is xarray's set of fill values, in the order they were added.
+type fillSet struct {
+	values []scalar
+	has    map[string]bool // the keys of values
+}
+
+// fillKey returns the key of a fill value. As in a Python set, numbers of
+// all types have the same key if they are equal, and a string is no number.
+func fillKey(s scalar) string {
+	if r, ok := scalarRat(s); ok {
+		return r.RatString()
 	}
-	ra, oka := scalarRat(a)
-	rb, okb := scalarRat(b)
-	return oka && okb && ra.Cmp(rb) == 0
+	return s.String() // an infinity, a complex number or a quoted string
+}
+
+func (f *fillSet) add(s scalar) {
+	if k := fillKey(s); !f.has[k] {
+		f.has[k] = true
+		f.values = append(f.values, s)
+	}
 }
 
 func scalarRat(s scalar) (*big.Rat, bool) {
@@ -364,19 +369,20 @@ func scalarRat(s scalar) (*big.Rat, bool) {
 	return nil, false
 }
 
-// removeFill removes the raw _FillValue from the fill values, as xarray's
-// set.remove does (a KeyError if it is not there).
-func removeFill(fills []scalar, raw any) ([]scalar, error) {
+// remove removes the raw _FillValue, as xarray's set.remove does (a
+// KeyError if it is not there).
+func (f *fillSet) remove(raw any) error {
 	vals, err := ravel(raw)
 	if err != nil || len(vals) != 1 {
-		return nil, fmt.Errorf("%w: _Unsigned with _FillValue %v", errUnsupported, raw)
+		return fmt.Errorf("%w: _Unsigned with _FillValue %v", errUnsupported, raw)
 	}
-	for i, f := range fills {
-		if fillEqual(f, vals[0]) {
-			return append(fills[:i:i], fills[i+1:]...), nil
-		}
+	k := fillKey(vals[0])
+	if !f.has[k] {
+		return fmt.Errorf("geozarr: _FillValue %v of an _Unsigned variable is not a fill value", raw)
 	}
-	return nil, fmt.Errorf("geozarr: _FillValue %v of an _Unsigned variable is not a fill value", raw)
+	delete(f.has, k)
+	f.values = slices.DeleteFunc(f.values, func(s scalar) bool { return fillKey(s) == k })
+	return nil
 }
 
 // unsignedFill is np.array(raw, dtype=signed).view(unsigned).item(): a
