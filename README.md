@@ -544,7 +544,9 @@ UUID or schema URL, and reads both, as GDAL (3.13) does.
   dimensions, as `Dataset.coarsen(..., boundary="trim")` reduces them:
   `"average"` takes NumPy's mean (to the bit, NaN left out), `"nearest"`
   the cell at the centre of each window;
-- stored transforms (`GeoTransform`, `spatial:transform`) are rescaled;
+- stored transforms (`GeoTransform`, `spatial:transform`), the dataset's and
+  its arrays', are rescaled, and have pixel registration in the coarser
+  levels;
 - the group's attributes lay the levels out (`"0"`, `"1"`, ...) with the
   multiscales convention, each level's `spatial:transform` and
   `spatial:shape`, and the dataset's spatial and proj properties.

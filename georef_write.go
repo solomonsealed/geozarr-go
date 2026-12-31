@@ -331,11 +331,11 @@ func (ds *DatasetSpec) spatialDims(v *VariableSpec) (string, string, bool) {
 	if v != nil {
 		attrs = v.Attrs
 	}
-	if !declaredAs(attrs.Map(), SpatialConvention.UUID, "spatial:") {
+	stored, err := spatialAttrs(attrs)
+	if err != nil || !declaredAs(stored, SpatialConvention.UUID, "spatial:") {
 		return "", "", false
 	}
-	sd, _ := attrs.Get("spatial:dimensions")
-	if l, ok := sd.([]any); ok && len(l) >= 2 {
+	if l, ok := stored["spatial:dimensions"].([]any); ok && len(l) >= 2 {
 		yn, _ := l[len(l)-2].(string)
 		xn, _ := l[len(l)-1].(string)
 		if has(yn) && has(xn) {
@@ -436,5 +436,21 @@ func (ds *DatasetSpec) storedTransform() (*Affine, error) {
 			return &t, nil
 		}
 	}
-	return storedTransform(nil, ds.Attrs.Map())
+	attrs, err := spatialAttrs(ds.Attrs)
+	if err != nil {
+		return nil, err
+	}
+	return storedTransform(nil, nodeToPixel(attrs))
+}
+
+// spatialAttrs returns the attributes that can locate a grid, as Open reads
+// them once they are stored: a []float64 is then a list.
+func spatialAttrs(attrs Attrs) (map[string]any, error) {
+	out := map[string]any{}
+	for _, a := range attrs {
+		if a.Key == "zarr_conventions" || a.Key == "transform" || slices.Contains(spatialKeys, a.Key) {
+			out[a.Key] = a.Value
+		}
+	}
+	return normalizeObject(out)
 }
