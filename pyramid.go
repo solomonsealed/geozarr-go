@@ -63,7 +63,8 @@ type Pyramid struct {
 // integers are float64, as in xarray). A transform stored in a level
 // (a grid mapping's GeoTransform, or the spatial convention's
 // spatial:transform) is rescaled as rioxarray's write_transform writes
-// it.
+// it, and so are those in the attributes of the arrays. A node-registered
+// one becomes pixel-registered in the coarser levels.
 func BuildPyramid(ds *DatasetSpec, opts *PyramidOptions) (*Pyramid, error) {
 	o := PyramidOptions{Factor: 2, Resampling: "nearest"}
 	if opts != nil {
@@ -124,12 +125,13 @@ func BuildPyramid(ds *DatasetSpec, opts *PyramidOptions) (*Pyramid, error) {
 		if err != nil {
 			return nil, err
 		}
+		var t *Affine
 		if transforms != nil {
-			t := transforms[i-1].Mul(scale(float64(o.Factor), float64(o.Factor)))
-			transforms = append(transforms, t)
-			if err := lvl.rescaleTransform(t); err != nil {
-				return nil, err
-			}
+			transforms = append(transforms, transforms[i-1].Mul(scale(float64(o.Factor), float64(o.Factor))))
+			t = &transforms[i]
+		}
+		if err := lvl.rescale(y, x, float64(o.Factor), t); err != nil {
+			return nil, err
 		}
 		p.Levels = append(p.Levels, lvl)
 	}
@@ -672,6 +674,76 @@ func (v *VariableSpec) ends() (float64, float64, error) {
 		return 0, 0, err
 	}
 	return f[0], f[len(f)-1], nil
+}
+
+// rescale makes the georeferencing of the level, which coarsen keeps as it is
+// in the level before, that of its own cells, f times larger along y and x.
+// t is the dataset's transform, nil if it has none: then each stored
+// transform is rescaled on its own, as those of the arrays always are.
+func (ds *DatasetSpec) rescale(y, x string, f float64, t *Affine) error {
+	sizes := ds.dimSizes()
+	h, w := int(sizes[y]), int(sizes[x])
+	group, _ := spatialAttrs(ds.Attrs) // Write refuses what it cannot read
+	for _, v := range ds.Variables {
+		if slices.Contains(v.Dims, y) && slices.Contains(v.Dims, x) {
+			v.Attrs = rescaledSpatial(v.Attrs, group, h, w, f, t)
+		} else if t == nil && len(v.Dims) == 0 {
+			// A grid mapping, one of several.
+			if gt, _ := storedTransform(&Variable{Attributes: v.Attrs.Map()}, nil); gt != nil {
+				v.Attrs.Set("GeoTransform", gdalTransformString(gt.Mul(scale(f, f))))
+			}
+		}
+	}
+	ds.Attrs = rescaledSpatial(ds.Attrs, nil, h, w, f, t)
+	if t == nil {
+		return nil
+	}
+	return ds.rescaleTransform(*t)
+}
+
+// rescaledSpatial returns the attributes of an array or a dataset with what
+// they say of its grid (spatial:transform, spatial:registration,
+// spatial:shape and spatial:bbox, or a "transform") true of one of h × w
+// cells, f times larger. An array inherits group, the dataset's attributes.
+// t is the transform of the new grid, nil if only the attributes can tell.
+func rescaledSpatial(attrs Attrs, group map[string]any, h, w int, f float64, t *Affine) Attrs {
+	own, err := spatialAttrs(attrs)
+	if err != nil {
+		return attrs
+	}
+	out := attrs.Clone()
+	if l, ok := own["transform"].([]any); ok {
+		if old, err := storedTransform(nil, map[string]any{"transform": l}); err == nil {
+			r := old.Mul(scale(f, f))
+			out.Set("transform", append(toAnySlice(r[:]), l[6:]...))
+		}
+		delete(own, "transform")
+	}
+	_, hasTransform := own["spatial:transform"]
+	_, hasRegistration := own["spatial:registration"]
+	// The convention's properties count here whether or not own declares it.
+	own["zarr_conventions"] = []any{map[string]any{"name": "spatial:"}}
+	all := inheritConventions(own, group)
+	if placed := hasTransform || hasRegistration; placed || t == nil {
+		if old, err := storedTransform(nil, nodeToPixel(all)); err == nil && old != nil {
+			r := old.Mul(scale(f, f))
+			t = &r
+			if placed {
+				out.Set("spatial:transform", toAnySlice(r[:]))
+			}
+		}
+		if placed && all["spatial:registration"] == "node" {
+			out.Set("spatial:registration", "pixel")
+		}
+	}
+	if _, ok := own["spatial:shape"]; ok {
+		out.Set("spatial:shape", []any{int64(h), int64(w)})
+	}
+	if _, ok := own["spatial:bbox"]; ok && t != nil {
+		west, south, east, north := arrayBounds(h, w, *t)
+		out.Set("spatial:bbox", []any{west, south, east, north})
+	}
+	return out
 }
 
 // rescaleTransform records t as the level's transform wherever the
