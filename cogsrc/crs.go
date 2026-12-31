@@ -29,6 +29,13 @@ func imageCRS(img *geotiff.Image) (crsDef, error) {
 	if dir == nil {
 		return crsDef{}, nil
 	}
+	if tie, _ := img.Tag(geotiff.TagModelTiepoint); len(tie.Floats()) >= 6 {
+		if _, ok := img.Transform(); !ok {
+			// Tiepoints that give no transform are ground control points.
+			// The CRS is theirs, and GDAL gives none for the pixels.
+			return crsDef{}, nil
+		}
+	}
 	if code, ok := img.EPSG(); ok {
 		def := "EPSG:" + strconv.Itoa(code)
 		c, _ := geozarr.CRSFromCode(def) // nil if not built in: Grid says so

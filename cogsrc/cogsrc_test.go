@@ -479,6 +479,76 @@ func TestVerticalScale(t *testing.T) {
 	}
 }
 
+// Tiepoints that give no transform are ground control points, and the CRS of
+// the file is theirs. The pixels have none: their numbers would pass for
+// coordinates. rasterio 1.5.2 finds a CRS in the same files.
+func TestControlPoints(t *testing.T) {
+	utm33 := []uint16{1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32633}
+	// Projection method 5, which Open refuses for the CRS of pixels.
+	unknown := []uint16{1, 1, 0, 5, 1024, 0, 1, 1, 1025, 0, 1, 1, 2048, 0, 1, 4326, 3072, 0, 1, 32767, 3075, 0, 1, 5}
+	points := []float64{0, 0, 0, 500000, 5000000, 0, 2, 0, 0, 500020, 5000001, 0, 0, 1, 0, 499999, 4999990, 0}
+	scale := []float64{10, 10, 0}
+	for _, c := range []struct {
+		name          string
+		keys          []uint16
+		scale, points []float64
+		crs           string
+	}{
+		{"three points", utm33, nil, points, ""},
+		{"one point", utm33, nil, points[:6], ""},
+		{"points and a scale of 0", utm33, []float64{0, 0, 0}, points, ""},
+		{"points in a CRS that cannot be read", unknown, nil, points, ""},
+		{"a tiepoint and a scale", utm33, scale, points[:6], "EPSG:32633"},
+		{"tiepoints and a scale", utm33, scale, points, "EPSG:32633"},
+		{"half a tiepoint", utm33, nil, points[:3], "EPSG:32633"},
+		{"no tiepoint", utm33, nil, nil, "EPSG:32633"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			tags := map[uint16]any{geotiff.TagGeoKeyDirectory: c.keys}
+			if c.scale != nil {
+				tags[geotiff.TagModelPixelScale] = c.scale
+			}
+			if c.points != nil {
+				tags[geotiff.TagModelTiepoint] = c.points
+			}
+			st := zarr.NewMemoryStore()
+			if err := st.Set(ctx, "a.tif", scaledTIFF(1, tags)); err != nil {
+				t.Fatal(err)
+			}
+			ds, err := Open(ctx, st, "a.tif", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := ds.Grid(ctx, DataName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			crs, err := g.CRS()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if crs != nil {
+				got = crs.Code
+			}
+			if got != c.crs {
+				t.Errorf("CRS %q, want %q", got, c.crs)
+			}
+			if c.crs != "" {
+				return
+			}
+			box, err := geozarr.CRSFromCode("EPSG:32633")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w, err := g.ClipBox(0, 0, 2, 1, &geozarr.ClipOptions{CRS: box, AllowOneDimensional: true}); !errors.Is(err, geozarr.ErrMissingCRS) {
+				t.Errorf("ClipBox of a box in EPSG:32633: %v, %v", w, err)
+			}
+		})
+	}
+}
+
 func TestParseTag(t *testing.T) {
 	for _, c := range []struct {
 		key, value, wantKey string
