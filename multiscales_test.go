@@ -494,6 +494,26 @@ func TestRelativeLevels(t *testing.T) {
 	_, grids := levelGrids(t, root, []any{NewAttrs("asset", "."), relative("1", ".", 3.0, 2.0)}, map[string]*DatasetSpec{"1": bandSpec(t, 2, 4, nil, nil)}, "band")
 	checkTransform(t, ".", grids[0], north)
 	checkTransform(t, "1", grids[1], half)
+
+	// The coordinate of a single row does not tell its height. The layout does,
+	// if it has the row in the same place.
+	for y, want := range map[float64]Affine{4999985: half, 4999990: Identity} {
+		row := bandSpec(t, 1, 2, []float64{y}, []float64{500010, 500030})
+		_, grids := levelGrids(t, root, []any{NewAttrs("asset", "."), relative("1", ".", 3.0, 2.0)}, map[string]*DatasetSpec{"1": row}, "band")
+		if got, err := grids[1].Transform(false); err != nil || got != want {
+			t.Errorf("one row at %v: transform %v, %v; want %v", y, got, err, want)
+		}
+	}
+
+	// What cannot be read of the base level is an error for the others too.
+	unreadable := addGridMapping(t, bandSpec(t, 8, 8, nil, nil), NewAttrs("crs_wkt", "PROJCRS[", "GeoTransform", "500000 10 0 5000000"))
+	_, grids = levelGrids(t, unreadable, []any{NewAttrs("asset", "band"), relative("1", "band", 3.0, 2.0)}, map[string]*DatasetSpec{"1": bandSpec(t, 2, 4, nil, nil)}, "band")
+	if tr, err := grids[1].Transform(false); err == nil {
+		t.Errorf("transform %v from an unreadable GeoTransform", tr)
+	}
+	if crs, err := grids[1].CRS(); err == nil {
+		t.Errorf("CRS %v from an unreadable crs_wkt", crs)
+	}
 }
 
 func TestAffine(t *testing.T) {
