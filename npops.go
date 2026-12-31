@@ -52,6 +52,20 @@ func goScalar(v any) (scalar, error) {
 	return pyScalarOf(v)
 }
 
+// fillScalar is goScalar for a fill value of data of type dt. Complex data
+// also takes a complex64, a NumPy scalar, or a complex128, a Python one.
+func fillScalar(x any, dt dtype) (scalar, error) {
+	if dt.kind == 'c' {
+		switch c := x.(type) {
+		case complex64:
+			return scalar{dt: dtype{kind: 'c', size: 8}, c: complex128(c)}, nil
+		case complex128:
+			return scalar{dt: dtype{kind: 'c', size: 16}, c: c, weak: true}, nil
+		}
+	}
+	return goScalar(x)
+}
+
 // weakType returns the dtype a weak (Python) scalar takes next to values
 // of dtype t, as NEP 50 resolves it, and ok false if NumPy refuses.
 func weakType(t dtype, s scalar) (dtype, bool) {

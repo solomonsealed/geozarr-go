@@ -148,7 +148,7 @@ platform, and points are compared with a tolerance. So were those of
 | `TestWriteAppend` | Appending along a dimension and writing regions (modes `a`, `a-`, `r+`) to stores written before, step by step. |
 | `TestWriteCalendarNames` | Writing and appending times with the names of calendars that the two tests above leave out: `gregorian`, `365_day`, `366_day`, and names in capitals, in the encoding and in the dates. |
 | `TestReferenceDates` | Writing and appending times in units that spell the reference date in ways the generated units leave out: offsets such as `-6:00` and `-6`, `AM` and `PM`, a comma after the date, slashes, dates and times without separators or without a day, and text that cftime ignores. |
-| `TestWriteFillValues` | Writing and appending to variables with fill values the generated encodings leave out: integers that `int64` or `float64` cannot hold, such as netCDF's defaults for `int64` and `uint64`, and infinities. |
+| `TestWriteFillValues` | Writing and appending to variables with fill values the generated encodings leave out: integers that `int64` or `float64` cannot hold, such as netCDF's defaults for `int64` and `uint64`, infinities, and complex numbers. |
 | `TestWriteGeoreferencing` | rioxarray's `write_crs` and `write_transform` (the CF convention and `Convention.ZARR`, named grid mappings) on random datasets, with built-in codes and CF grid mappings of every kind, then `to_zarr`. |
 | `TestWritePyramids` | Multiscales pyramids of random datasets (floats over many magnitudes with NaN and infinities, every integer type, regular, irregular and integer coordinates, extra dimensions), `nearest` and `average`, factors 2 to 12, with random georeferencing: levels as xarray's `coarsen` computes them, the group's attributes as zarr-cm inserts them, written with `to_zarr`. |
 | `TestWriteIcechunk` | Datasets and pyramids written to new Icechunk repositories and committed, by `icechunksrc` and by `icechunk.xarray.to_icechunk`: the same nodes, chunks and values. icechunk-python also reads Go's repository, and finds what it finds in its own. |
@@ -233,6 +233,13 @@ them, and each place is commented in the tests:
   new variable longer or shorter than its dimension. xarray writes these,
   and then neither xarray nor Go opens the dataset. The generated writes
   keep every dimension's length, so none reaches this.
+- **Go opens a dataset whose fill values it cannot decode.** xarray refuses
+  the whole dataset for one Zarr v3 `_FillValue` that it does not expect,
+  such as the number `-9999.0` for floats, which it stores as base64, or any
+  value for strings and dates. Go returns the error when that variable is
+  read, and refuses writes to it. The comparisons read every variable, so
+  they find both refusing (`numeric_fill_attribute` in `TestDatasets`);
+  `undecodable_test.go` covers the rest.
 - **Go reads the whole reference date of time units, or refuses it.** cftime
   reads the beginning and ignores the rest, and xarray leaves it the dates
   that pandas refuses and those of the calendars `datetime64` does not
@@ -333,6 +340,7 @@ Requests and answers are JSON objects, one per line. Arrays travel as
 `{"strings": [...]}`, or, for cftime dates, as
 `{"dates": [[y, m, d, H, M, S, µs], ...], "calendar", "has_year_zero"}`.
 Floats JSON cannot hold travel as `{"__float__": "nan"}`, NumPy scalars as
-`{"__np__": [dtype, value]}`, and labels as `{"__datetime__": ...}`,
-`{"__timedelta__": ns}` or `{"__slice__": [start, stop, step]}`. Python's
-`NaN` and `Infinity` tokens in answers are read as strings.
+`{"__np__": [dtype, value]}` (`[real, imaginary]` for complex ones), and
+labels as `{"__datetime__": ...}`, `{"__timedelta__": ns}` or
+`{"__slice__": [start, stop, step]}`. Python's `NaN` and `Infinity` tokens
+in answers are read as strings.

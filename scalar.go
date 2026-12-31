@@ -251,6 +251,14 @@ func (s scalar) float() float64 {
 	return s.f
 }
 
+// complex returns s as a complex128 (Python's complex(s)).
+func (s scalar) complex() complex128 {
+	if s.dt.kind == 'c' {
+		return s.c
+	}
+	return complex(s.float(), 0)
+}
+
 // bigInt returns an integer or bool scalar as a big.Int.
 func (s scalar) bigInt() *big.Int {
 	if s.i != nil {

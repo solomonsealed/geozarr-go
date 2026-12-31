@@ -571,6 +571,9 @@ func (w *writer) leavesAlone(dims []string) bool {
 // not read back with that encoding, which the variable keeps.
 func (w *writer) encodeExisting(v *VariableSpec) (*encVar, error) {
 	old := w.existing.Variables[v.Name]
+	if err := old.decoder.badFill; err != nil {
+		return nil, fmt.Errorf("geozarr: variable %q: %w", v.Name, err)
+	}
 	c := *v
 	c.Encoding = map[string]any{}
 	for k, x := range old.Encoding {

@@ -13,7 +13,8 @@ import (
 
 // TestWriteFillValues writes and appends to variables with fill values that
 // the generated encodings leave out: integers that int64 or float64 cannot
-// hold, such as netCDF's defaults for int64 and uint64, and infinities.
+// hold, such as netCDF's defaults for int64 and uint64, infinities, and
+// complex numbers.
 func TestWriteFillValues(t *testing.T) {
 	o := pythonOracle(t)
 	ctx := context.Background()
@@ -26,7 +27,9 @@ func TestWriteFillValues(t *testing.T) {
 	unsigned := func(fill uint64) *geozarr.Data { return array(zarr.FromSlice([]uint64{3}, []uint64{1, fill, 2})) }
 	signed := func(fill int64) *geozarr.Data { return array(zarr.FromSlice([]uint64{3}, []int64{1, fill, 2})) }
 	float := func(fill float64) *geozarr.Data { return array(zarr.FromSlice([]uint64{3}, []float64{1, fill, 2})) }
-	inf := math.Inf(1)
+	inf, nan := math.Inf(1), math.NaN()
+	complex8 := array(zarr.FromSlice([]uint64{3}, []complex64{1 + 1i, complex64(complex(nan, 0)), 2 + 1i}))
+	complex16 := array(zarr.FromSlice([]uint64{3}, []complex128{1 + 1i, complex(0, nan), 2 + 1i}))
 	type variable struct {
 		data *geozarr.Data
 		enc  map[string]any
@@ -46,6 +49,15 @@ func TestWriteFillValues(t *testing.T) {
 		variable{signed(math.MinInt64 + 2), map[string]any{"missing_value": int64(math.MinInt64 + 2)}},
 		variable{float(inf), map[string]any{"_FillValue": inf, "missing_value": inf}},
 		variable{float(-inf), map[string]any{"_FillValue": -inf, "missing_value": -inf}},
+		variable{complex8, map[string]any{"_FillValue": complex64(2 + 1i)}},
+		variable{complex8, map[string]any{"_FillValue": complex(2, 1), "fill_value": 0.5}},
+		variable{complex8, map[string]any{"_FillValue": int64(2)}},
+		variable{complex8, map[string]any{"_FillValue": complex(nan, nan)}},
+		variable{complex8, map[string]any{"fill_value": complex(2, 1)}},
+		variable{complex16, map[string]any{"_FillValue": complex(2, 1)}},
+		variable{complex16, map[string]any{"_FillValue": 0.1}},
+		// JSON has no complex numbers, so both refuse a missing_value.
+		variable{complex16, map[string]any{"missing_value": complex(2, 1)}},
 		// Both refuse these, whose fill values conflict.
 		variable{float(inf), map[string]any{"_FillValue": inf, "missing_value": -inf}},
 		variable{float(1), map[string]any{"_FillValue": 1.0, "missing_value": inf}})

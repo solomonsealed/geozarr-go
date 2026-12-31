@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/cmplx"
 	"regexp"
 	"slices"
 	"strconv"
@@ -424,9 +425,12 @@ func chooseEncodingFloat(t dtype, enc pyDict) (dtype, error) {
 
 // typedScalar returns dt.type(x): x converted to a NumPy scalar of dt.
 func typedScalar(x any, dt dtype) (scalar, error) {
-	s, err := goScalar(x)
+	s, err := fillScalar(x, dt)
 	if err != nil {
 		return scalar{}, err
+	}
+	if numeric(dt) && s.i == nil && !numeric(s.dt) {
+		return scalar{}, fmt.Errorf("geozarr: cannot convert %v to %s", s, dt)
 	}
 	out := scalar{dt: dt}
 	switch dt.kind {
@@ -493,19 +497,19 @@ func encodeUnsignedFill(x any, dt dtype) (scalar, error) {
 
 // allcloseOrEquiv is duck_array_ops.allclose_or_equiv of two scalars.
 func allcloseOrEquiv(a, b any) bool {
-	sa, err1 := goScalar(a)
-	sb, err2 := goScalar(b)
+	sa, err1 := fillScalar(a, dtype{kind: 'c'})
+	sb, err2 := fillScalar(b, dtype{kind: 'c'})
 	if err1 != nil || err2 != nil {
 		return pyEqual(a, b)
 	}
-	x, y := sa.float(), sb.float()
-	if math.IsNaN(x) || math.IsNaN(y) {
-		return math.IsNaN(x) && math.IsNaN(y)
+	x, y := sa.complex(), sb.complex()
+	if cmplx.IsNaN(x) || cmplx.IsNaN(y) {
+		return cmplx.IsNaN(x) && cmplx.IsNaN(y)
 	}
-	if math.IsInf(x, 0) || math.IsInf(y, 0) {
+	if cmplx.IsInf(x) || cmplx.IsInf(y) {
 		return x == y
 	}
-	return math.Abs(x-y) <= 1e-8+1e-5*math.Abs(y)
+	return cmplx.Abs(x-y) <= 1e-8+1e-5*cmplx.Abs(y)
 }
 
 // encodeMask is CFMaskCoder.encode.
@@ -522,6 +526,14 @@ func (v *encVar) encodeMask() error {
 	fv, mv := v.enc["_FillValue"], v.enc["missing_value"]
 	if fv == nil && mv == nil {
 		return nil
+	}
+	if parts, ok := fv.([]any); ok && dt.kind == 'c' && len(parts) == 2 {
+		// The real and imaginary part, as Variable.Encoding has them.
+		re, okRe := toFloat(parts[0])
+		im, okIm := toFloat(parts[1])
+		if okRe && okIm {
+			fv = complex(re, im)
+		}
 	}
 	if fv != nil && mv != nil && !allcloseOrEquiv(fv, mv) {
 		return fmt.Errorf("geozarr: variable %q has conflicting _FillValue (%v) and missing_value (%v)", v.name, fv, mv)
@@ -725,7 +737,7 @@ func attrValue(x any) (any, error) {
 // fillValueCoder is xarray's FillValueCoder.encode (Zarr v3 _FillValue
 // attributes), for values of dtype dt.
 func fillValueCoder(x any, dt dtype) (any, error) {
-	s, err := goScalar(x)
+	s, err := fillScalar(x, dt)
 	if err != nil {
 		if b, ok := x.([]byte); ok && dt.kind == 'S' {
 			return base64.StdEncoding.EncodeToString(b), nil
@@ -770,7 +782,7 @@ func fillValueCoder(x any, dt dtype) (any, error) {
 // goFill returns a fill value as a Go value of the element type of dt,
 // for zarr-go.
 func goFill(x any, dt dtype) (any, error) {
-	s, err := goScalar(x)
+	s, err := fillScalar(x, dt)
 	if err != nil {
 		return nil, err
 	}
@@ -778,6 +790,9 @@ func goFill(x any, dt dtype) (any, error) {
 	case 'f':
 		if s.i != nil {
 			return bigToFloat(s.i, 8), nil
+		}
+		if !numeric(s.dt) {
+			return nil, fmt.Errorf("geozarr: cannot convert %v to %s", s, dt)
 		}
 		return s.float(), nil
 	case 'i':
@@ -799,7 +814,11 @@ func goFill(x any, dt dtype) (any, error) {
 		}
 		return t.b, nil
 	case 'c':
-		return s.c, nil
+		t, err := typedScalar(x, dt)
+		if err != nil {
+			return nil, err
+		}
+		return t.c, nil
 	}
 	return x, nil
 }
