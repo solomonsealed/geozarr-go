@@ -13,7 +13,7 @@ import (
 // A key that an object repeats keeps its first place and takes its last
 // value, as in a Python dict, in objects below and above the size from
 // which the parser indexes its keys.
-func TestParseOrderedRepeatedKeys(t *testing.T) {
+func TestParseOrderedRepeats(t *testing.T) {
 	for _, n := range []int{1, 2, indexedKeys - 1, indexedKeys, indexedKeys + 1, 3 * indexedKeys, 1000} {
 		var doc strings.Builder
 		var want Attrs
