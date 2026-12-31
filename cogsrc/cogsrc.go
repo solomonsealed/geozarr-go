@@ -32,7 +32,8 @@
 // geozarr-go has; Open refuses one it can't translate (another
 // projection, an EPSG projection code other than a UTM zone, or a datum,
 // ellipsoid or unit code it doesn't know) with geozarr.ErrUnsupported.
-// Vertical CRSs are left out.
+// Vertical CRSs are left out, but for the unit of the heights, which a band
+// has if the file gives it no other.
 //
 // A file with overviews also has a multiscales layout: level "." is the
 // root, and the groups "1", "2", ... are its overviews, largest first,

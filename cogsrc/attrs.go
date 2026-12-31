@@ -71,13 +71,16 @@ func dataAttrs(img *geotiff.Image, dt zarr.DataType) (map[string]any, error) {
 		attrs["scale_factor"], attrs["add_offset"] = scale, offset
 	}
 
-	descs, units := make([]any, n), make([]any, n)
+	descs, units, heights := make([]any, n), make([]any, n), verticalUnit(img)
 	var anyDesc, anyUnit bool
 	for b := range n {
 		if d := img.Description(b); d != "" {
 			descs[b], anyDesc = d, true
 		}
 		u := img.Unit(b)
+		if u == "" {
+			u = heights
+		}
 		units[b], anyUnit = u, anyUnit || u != ""
 	}
 	switch {
