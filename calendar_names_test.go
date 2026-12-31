@@ -112,20 +112,28 @@ func TestCalendarNames(t *testing.T) {
 		}
 	}
 
-	// A date without a calendar is in that of the encoding. By itself, or in
-	// a calendar CF does not have, it is nowhere.
+	// A date without a calendar is in that of the encoding, and noleap has a
+	// year 0 whatever HasYearZero says.
 	s := zarr.NewMemoryStore()
-	write(s, []geo.Date{{Year: 2001, Month: 3, Day: 1}}, map[string]any{"calendar": "365_day", "units": "days since 2001-02-28"}, nil)
-	if got := numbers(s); got != "[1]" {
+	write(s, []geo.Date{{Year: 2001, Month: 3, Day: 1}, {Year: 0, Month: 1, Day: 1}}, map[string]any{"calendar": "365_day", "units": "days since 2001-02-28"}, nil)
+	if got := numbers(s); got != "[1 -730423]" {
 		t.Errorf("no calendar: stored %s", got)
 	}
+	// Without either, or in a calendar that CF does not have, it is nowhere.
 	for _, name := range []string{"", "lunar"} {
 		d := geo.Date{Year: 2001, Month: 1, Day: 31, Calendar: name}
 		if got := d.AddMicroseconds(86400e6); got != (geo.Date{}) {
 			t.Errorf("calendar %q: a day after %v is %v", name, d, got)
 		}
-		if err := geo.Write(ctx, zarr.NewMemoryStore(), "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{{Name: "time", Dims: []string{"time"}, Data: &geo.Data{Dates: []geo.Date{d}}}}}, nil); err == nil {
-			t.Errorf("calendar %q: written", name)
+	}
+	// Such dates are refused, and those that their calendar does not have.
+	first := geo.Date{Year: 2001, Month: 2, Day: 28, Calendar: "365_day"}
+	for _, d := range []geo.Date{{}, {Year: 2001, Month: 1, Day: 31, Calendar: "lunar"}, {Year: 2001, Month: 2, Day: 29, Calendar: "365_day"}, {Year: 2001, Month: 13, Day: 1, Calendar: "365_day"}} {
+		for _, encoding := range []map[string]any{nil, {"calendar": "365_day"}} {
+			err := geo.Write(ctx, zarr.NewMemoryStore(), "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{{Name: "time", Dims: []string{"time"}, Data: &geo.Data{Dates: []geo.Date{first, d}}, Encoding: encoding}}}, nil)
+			if err == nil {
+				t.Errorf("%v in calendar %q, encoding %v: written", d, d.Calendar, encoding)
+			}
 		}
 	}
 }

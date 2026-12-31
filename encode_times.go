@@ -570,7 +570,8 @@ func inferCftimeUnits(dates []Date) (string, error) {
 
 // encodeCftime encodes cftime dates as encode_cf_datetime does.
 func encodeCftime(dates []Date, units, calendar string, dt *dtype) (encodedTimes, error) {
-	// cftime gives a date its own name for the calendar. A date without one
+	// Making a date, cftime gives it its own name for the calendar, and
+	// refuses one that the calendar does not have. A date without a calendar
 	// is in that of the encoding.
 	dates = slices.Clone(dates)
 	for i, d := range dates {
@@ -579,6 +580,10 @@ func encodeCftime(dates []Date, units, calendar string, dt *dtype) (encodedTimes
 			return encodedTimes{}, err
 		}
 		dates[i].Calendar = name
+		d.Calendar, d.HasYearZero = name, d.HasYearZero || yearZeroDefault(name)
+		if err := d.valid(); err != nil {
+			return encodedTimes{}, err
+		}
 	}
 	dataUnits, err := inferCftimeUnits(dates)
 	if err != nil {
