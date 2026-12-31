@@ -3,6 +3,7 @@ package consistency
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	geozarr "github.com/solomonsealed/geozarr-go"
 	zarr "github.com/solomonsealed/zarr-go"
@@ -949,6 +951,53 @@ func (g writeGen) timeSeries(start, n int, timeKind string, format int, encs map
 	}
 }
 
+// keepsTimes reports whether the times Python stored in the variable
+// "time", from position start on, read back as want.
+func keepsTimes(t *testing.T, py pyStore, want *geozarr.Data, start int) bool {
+	t.Helper()
+	var doc struct {
+		Attributes map[string]any `json:"attributes"`
+	}
+	if raw, v2 := py.Docs["time/.zattrs"]; v2 {
+		if err := json.Unmarshal([]byte(raw), &doc.Attributes); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := json.Unmarshal([]byte(py.Docs["time/zarr.json"]), &doc); err != nil {
+		t.Fatal(err)
+	}
+	stored := py.Arrays["time"]
+	dt, err := zarr.ParseDataType(stored.DType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := base64.StdEncoding.DecodeString(stored.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := geozarr.NewDecoder("time", dt, doc.Attributes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := dec.Decode(&zarr.NDArray{Shape: stored.Shape, DataType: dt, Data: data})
+	if err != nil {
+		return false // numbers out of the range of dates
+	}
+	dates := func(d *geozarr.Data) []string {
+		out := make([]string, d.Len())
+		for i, x := range d.Dates {
+			out[i] = fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d.%06d", x.Year, x.Month, x.Day, x.Hour, x.Minute, x.Second, x.Microsecond)
+		}
+		if d.Values != nil {
+			ns, _ := d.Values.Values()
+			for i, x := range ns.([]int64) {
+				out[i] = time.Unix(0, x).UTC().Format("2006-01-02 15:04:05.000000")
+			}
+		}
+		return out
+	}
+	return slices.Equal(dates(got)[start:start+want.Len()], dates(want))
+}
+
 func TestWriteAppend(t *testing.T) {
 	o := pythonOracle(t)
 	g := writeGen{gen{newRand(seed(o, 11))}}
@@ -1001,6 +1050,19 @@ func TestWriteAppend(t *testing.T) {
 			var py pyStore
 			pyErr := o.call("write_dataset", map[string]any{"path": dir + "/py", "fresh": k == 0, "dataset": datasetWire(s.ds, format), "options": optionsWire(s.opts)}, &py)
 			goErr := geozarr.Write(ctx, st, "", s.ds, s.opts)
+			if goErr != nil && pyErr == nil && strings.Contains(goErr.Error(), "the existing variable is stored as") {
+				// See README: the stored units cannot hold these times, and
+				// xarray stores numbers that are other times in them.
+				start := s.opts.Region["time"][0]
+				if s.opts.Region == nil {
+					start = n0
+				}
+				if keepsTimes(t, py, s.ds.Variable("time").Data, start) {
+					t.Errorf("%s: Go refuses times that xarray stores: %v", label, goErr)
+				}
+				count("known xarray issues", 1)
+				break
+			}
 			if !agree(t, label, goErr, pyErr) || goErr != nil {
 				if goErr != nil && os.Getenv("GEOZARR_SHOW_REFUSED") != "" {
 					t.Logf("refused step %d: %v", k, pyErr)

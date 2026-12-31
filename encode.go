@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -91,6 +92,10 @@ type encVar struct {
 	dates []Date        // cftime dates
 	attrs Attrs
 	enc   pyDict
+	// existing marks times for an existing variable. It keeps its units,
+	// calendar and data type (those of enc), so the numbers must be right
+	// for these.
+	existing bool
 }
 
 func (v *encVar) dtype() dtype {
@@ -242,6 +247,9 @@ func (v *encVar) encodeDatetime() error {
 	if v.enc.has("add_offset") || v.enc.has("scale_factor") {
 		dt = &dtFloat64
 	}
+	if v.existing && calendar == "" && (v.dates != nil || !allNaT(v.col.i)) {
+		calendar = "standard" // as readers take it, not that of the values
+	}
 	var out encodedTimes
 	if v.dates != nil {
 		out, err = encodeCftime(v.dates, units, calendar, dt)
@@ -253,10 +261,34 @@ func (v *encVar) encodeDatetime() error {
 		return err
 	}
 	v.col = &out.col
+	if err := v.checkUnits(units, cleanupTimeUnits(units), out.units); err != nil {
+		return err
+	}
 	if err := v.safeSetitem("units", out.units); err != nil {
 		return err
 	}
 	return v.safeSetitem("calendar", out.calendar)
+}
+
+func allNaT(times []int64) bool {
+	return !slices.ContainsFunc(times, func(t int64) bool { return t != nat })
+}
+
+// checkUnits refuses times for an existing variable that were encoded in
+// other units than its own. Where these are too coarse for integers, xarray
+// encodes in finer ones, but the variable keeps its units attribute, and
+// readers take the numbers for the coarser unit. want is units as encoding
+// spells them.
+func (v *encVar) checkUnits(units, want, got string) error {
+	switch {
+	case !v.existing || got == want || v.col.len() == 0:
+		return nil
+	case units == "":
+		return fmt.Errorf("geozarr: the existing variable has no time units")
+	case v.col.dt.kind == 'i' && allNaT(v.col.i):
+		return nil // the same number in all units
+	}
+	return fmt.Errorf("geozarr: the existing variable is stored as %v in %q, and these times need %q: create it with finer units or a floating-point dtype in its encoding", v.enc["dtype"], units, got)
 }
 
 // encodeTimedelta is CFTimedeltaCoder.encode.
@@ -278,12 +310,15 @@ func (v *encVar) encodeTimedelta() error {
 	if err := v.safeSetitem("dtype", "timedelta64["+v.col.dt.unit+"]"); err != nil {
 		return err
 	}
-	num, units, err := encodeTimedelta64(v.col.i, v.col.dt.unit, units, dt)
+	num, got, err := encodeTimedelta64(v.col.i, v.col.dt.unit, units, dt)
 	if err != nil {
 		return err
 	}
 	v.col = &num
-	return v.safeSetitem("units", units)
+	if err := v.checkUnits(units, units, got); err != nil {
+		return err
+	}
+	return v.safeSetitem("units", got)
 }
 
 // encodeScaleOffset is CFScaleOffsetCoder.encode.
@@ -569,7 +604,7 @@ func (v *encVar) encodeMask() error {
 					if fs.weak {
 						t = dtInt64
 					}
-					if out, err = castColumn(around(out), t); err != nil {
+					if out, err = v.castInts(out, t); err != nil {
 						return err
 					}
 				}
@@ -625,13 +660,32 @@ func (v *encVar) encodeDType() error {
 	}
 	c := *v.col
 	if dt.isInt() {
-		c = around(c)
+		c, err = v.castInts(c, *dt)
+	} else {
+		c, err = castColumn(c, *dt)
 	}
-	if c, err = castColumn(c, *dt); err != nil {
+	if err != nil {
 		return err
 	}
 	v.col = &c
 	return nil
+}
+
+// castInts rounds values and casts them to an integer type. NumPy's cast
+// wraps the numbers that do not fit and takes NaN for 0, which gives other
+// times: those for an existing variable are refused then.
+func (v *encVar) castInts(c column, t dtype) (column, error) {
+	c = around(c)
+	out, err := castColumn(c, t)
+	if err != nil || !v.existing {
+		return out, err
+	}
+	for k := range c.len() {
+		if out.toFloatValue(k, 8) != c.toFloatValue(k, 8) {
+			return out, fmt.Errorf("geozarr: the existing variable is stored as %s, which cannot hold these times: they are out of its range, or NaT without a _FillValue", t)
+		}
+	}
+	return out, nil
 }
 
 // encodeDefaultFill is DefaultFillvalueCoder.encode: floats get a NaN
