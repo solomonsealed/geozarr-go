@@ -24,7 +24,8 @@ import (
 // same in the end.
 
 // A stage is the store that an append writes through. Chunks go to the
-// store at once, and metadata documents when publish is called.
+// store at once, and metadata documents, of which an append deletes none,
+// when publish is called.
 type stage struct {
 	zarr.WritableStore
 	mu   sync.Mutex
@@ -218,8 +219,8 @@ func (s *stage) restore(ctx context.Context, keys []string) error {
 // longer than the others, or all are longer than the consolidated metadata
 // says, by the values that are appended now. The append then starts where
 // the interrupted one did. An array that is longer than others can miss some
-// of the values: in an Icechunk session, and with xarray, arrays grow before
-// their values are stored.
+// of the values: in an Icechunk session, with xarray, and in versions before
+// this order, arrays grow before their values are stored.
 func (w *writer) resume(ctx context.Context) error {
 	a := w.opts.AppendDim
 	var grown []*writeVar

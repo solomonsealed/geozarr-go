@@ -365,11 +365,11 @@ func (w *writer) apply(ctx context.Context) error {
 	if w.mode == "r+" {
 		return nil // nothing that consolidated metadata holds changed
 	}
-	// The summaries below the root first: consolidating the root reads
-	// them in zarr-go before v0.1.0.
 	if w.stage != nil {
 		w.stage.err = nil
 	}
+	// The summaries below the root first: consolidating the root reads
+	// them in zarr-go before v0.1.0.
 	err := w.refreshSummaries(ctx, w.consolidate)
 	if err == nil && w.consolidate {
 		_, err = zarr.ConsolidateMetadata(ctx, w.store, "")

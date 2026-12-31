@@ -351,39 +351,44 @@ func TestAppendAfterFailedUpload(t *testing.T) {
 // A chunk that an append covers in part is read when it is written. If it
 // is damaged, the arrays keep their length, those written before it too.
 func TestAppendToDamagedChunk(t *testing.T) {
+	type store interface {
+		zarr.WritableStore
+		zarr.ListableStore
+	}
 	for format, chunk := range map[int]string{2: "wind/1.0", 3: "wind/c/1/0"} {
-		s := zarr.NewMemoryStore()
-		if err := geo.Write(t.Context(), s, "", series(t, 0, 6), &geo.WriteOptions{ZarrFormat: format}); err != nil {
-			t.Fatal(err)
-		}
-		good, ok, _ := s.Get(t.Context(), chunk, zarr.ByteRange{})
-		if !ok {
-			t.Fatalf("v%d: no chunk %s", format, chunk)
-		}
-		before := snapshot(t, s)
-		if err := s.Set(t.Context(), chunk, good[:len(good)-1]); err != nil {
-			t.Fatal(err)
-		}
-		opts := &geo.WriteOptions{AppendDim: "time"}
-		if err := geo.Write(t.Context(), s, "", series(t, 6, 5), opts); err == nil || !strings.Contains(err.Error(), `variable "wind"`) {
-			t.Fatalf("v%d: got %v, want an error about variable \"wind\"", format, err)
-		}
-		for key, doc := range snapshot(t, s) {
-			if isDocument(key) && doc != before[key] {
-				t.Errorf("v%d: the failed append changed %s", format, key)
+		for _, s := range []store{zarr.NewMemoryStore(), zarr.NewLocalStore(t.TempDir())} {
+			if err := geo.Write(t.Context(), s, "", series(t, 0, 6), &geo.WriteOptions{ZarrFormat: format}); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if err := s.Set(t.Context(), chunk, good); err != nil {
-			t.Fatal(err)
-		}
-		if got := describeSeries(s, ""); got != "6 steps" {
-			t.Errorf("v%d: with the chunk restored: %s", format, got)
-		}
-		if err := geo.Write(t.Context(), s, "", series(t, 6, 5), opts); err != nil {
-			t.Fatal(err)
-		}
-		if got := describeSeries(s, ""); got != "11 steps" {
-			t.Errorf("v%d: appended: %s", format, got)
+			good, ok, _ := s.Get(t.Context(), chunk, zarr.ByteRange{})
+			if !ok {
+				t.Fatalf("v%d: no chunk %s", format, chunk)
+			}
+			before := snapshot(t, s)
+			if err := s.Set(t.Context(), chunk, good[:len(good)-1]); err != nil {
+				t.Fatal(err)
+			}
+			opts := &geo.WriteOptions{AppendDim: "time"}
+			if err := geo.Write(t.Context(), s, "", series(t, 6, 5), opts); err == nil || !strings.Contains(err.Error(), `variable "wind"`) {
+				t.Fatalf("v%d, %T: got %v, want an error about variable \"wind\"", format, s, err)
+			}
+			for key, doc := range snapshot(t, s) {
+				if isDocument(key) && doc != before[key] {
+					t.Errorf("v%d, %T: the failed append changed %s", format, s, key)
+				}
+			}
+			if err := s.Set(t.Context(), chunk, good); err != nil {
+				t.Fatal(err)
+			}
+			if got := describeSeries(s, ""); got != "6 steps" {
+				t.Errorf("v%d, %T: with the chunk restored: %s", format, s, got)
+			}
+			if err := geo.Write(t.Context(), s, "", series(t, 6, 5), opts); err != nil {
+				t.Fatal(err)
+			}
+			if got := describeSeries(s, ""); got != "11 steps" {
+				t.Errorf("v%d, %T: appended: %s", format, s, got)
+			}
 		}
 	}
 }
