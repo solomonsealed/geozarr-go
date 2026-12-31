@@ -355,7 +355,9 @@ mappings, the proj and spatial conventions, rioxarray's attributes,
 - PROJJSON;
 - a PROJ string.
 
-`CRSFromCF` reads a CF grid mapping as pyproj's `CRS.from_cf` does.
+`CRSFromCF` reads a CF grid mapping as pyproj's `CRS.from_cf` does. If it only
+names its datum or its geographic CRS, the ellipsoid is that of the name in
+PROJ's database.
 
 Built-in codes:
 
@@ -597,7 +599,8 @@ session as its store.
   `ErrUnsupported`, as `TransformCoords` and `Transformer` count every
   CRS's longitudes from Greenwich: `+pm` in PROJ strings, `PRIMEM` in WKT,
   `prime_meridian` in PROJJSON, and `longitude_of_prime_meridian` or
-  `prime_meridian_name` in CF grid mappings. So are the spheres PROJ strings
+  `prime_meridian_name` in CF grid mappings, or a name such as `NTF (Paris)`
+  if nothing else gives the ellipsoid. So are the spheres PROJ strings
   take from an ellipsoid other than `+R_A` (`+R_V`, `+R_a`, `+R_g`, `+R_h`,
   `+R_lat_a` and `+R_lat_g`).
 - **WKT and PROJJSON nested deeper than 64 levels are refused**, so a
