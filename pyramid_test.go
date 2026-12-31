@@ -1,6 +1,7 @@
 package geozarr
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -87,6 +88,159 @@ func TestCoarsenUntrimmed(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The arrays of every level are where the base's are, with cells twice as
+// large each time, in every way that a dataset can store its transform. Grid
+// finds that in the store of the pyramid and in that of the level alone.
+func TestPyramidTransforms(t *testing.T) {
+	north, east := Affine{10, 0, 500000, 0, -10, 5000000}, Affine{10, 0, 600000, 0, -10, 5000000}
+	rotated := Affine{8, 6, 500000, 6, -8, 5000000}
+	declared := func(kv ...any) Attrs {
+		a, err := SpatialConvention.InsertAttrs(nil, NewAttrs(kv...), "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	// The convention's properties for the base, 9 cells wide and 8 high.
+	pixel := func(tr Affine) Attrs {
+		west, south, east, north := arrayBounds(8, 9, tr)
+		return declared("spatial:dimensions", []any{"y", "x"}, "spatial:transform", toAnySlice(tr[:]), "spatial:shape", []any{8, 9}, "spatial:bbox", []any{west, south, east, north})
+	}
+	node := func(tr Affine) Attrs {
+		a := pixel(tr.Mul(translation(0.5, 0.5)))
+		a.Set("spatial:registration", "node")
+		return a
+	}
+	slices := pixel(north)
+	slices.Set("spatial:transform", north[:])
+	with := func(a Attrs, key string, v any) Attrs {
+		if a.Delete(key); v != nil {
+			a.Set(key, v)
+		}
+		return a
+	}
+	y, x := make([]float64, 8), make([]float64, 9)
+	for i := range x {
+		x[i], _ = north.Apply(float64(i)+0.5, 0)
+	}
+	for i := range y {
+		_, y[i] = north.Apply(0, float64(i)+0.5)
+	}
+	mapping := func(name string) *VariableSpec {
+		return &VariableSpec{Name: name, Dims: []string{}, Data: float64Data(t, []float64{0}), Attrs: NewAttrs("GeoTransform", gdalTransformString(north))}
+	}
+	for _, c := range []struct {
+		name           string
+		dataset, array Attrs
+		y, x           []float64
+		more           []*VariableSpec
+		want           Affine
+	}{
+		{name: "dataset", dataset: pixel(north), want: north},
+		{name: "dataset, []float64", dataset: slices, want: north},
+		{name: "dataset, node-registered", dataset: node(north), want: north},
+		{name: "dataset, rotated and node-registered", dataset: node(rotated), want: rotated},
+		{name: "array", array: pixel(north), want: north},
+		{name: "array, []float64", array: slices, want: north},
+		{name: "array, node-registered", array: node(north), want: north},
+		{name: "array, transform attribute", array: NewAttrs("transform", append(north[:], 0, 0, 1)), want: north},
+		{name: "both", dataset: pixel(north), array: pixel(north), want: north},
+		{name: "both, different", dataset: node(north), array: with(pixel(east), "spatial:registration", "pixel"), want: east},
+		{name: "registration of the dataset", dataset: declared("spatial:registration", "node"), array: with(node(east), "spatial:registration", nil), want: east},
+		{name: "registration of the array", dataset: with(node(north), "spatial:registration", nil), array: declared("spatial:registration", "node"), want: north},
+		{name: "coordinates", dataset: with(pixel(north), "spatial:transform", nil), array: with(pixel(north), "spatial:transform", nil), y: y, x: x, want: north},
+		{name: "coordinates, node-registered", dataset: node(north), array: node(north), y: y, x: x, want: north},
+		{name: "two grid mappings", array: NewAttrs("grid_mapping", "a"), more: []*VariableSpec{mapping("a"), mapping("b"),
+			{Name: "other", Dims: []string{"y", "x"}, Data: float64Data(t, make([]float64, 72), 8, 9), Attrs: NewAttrs("grid_mapping", "b")}}, want: north},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			ds := bandSpec(t, 8, 9, c.y, c.x)
+			ds.Attrs, ds.Variables[0].Attrs = c.dataset, c.array
+			ds.Variables = append(ds.Variables, c.more...)
+			p, err := BuildPyramid(ds, &PyramidOptions{Levels: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := zarr.NewMemoryStore()
+			if err := p.Write(ctx, store, "", nil); err != nil {
+				t.Fatal(err)
+			}
+			root, err := Open(ctx, StoreSource(store), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := root.Multiscales()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := c.want
+			for i, l := range m.Layout {
+				if i > 0 {
+					want = want.Mul(scale(2, 2))
+				}
+				inPyramid, err := root.OpenLevel(ctx, l)
+				if err != nil {
+					t.Fatal(err)
+				}
+				alone, err := Open(ctx, StoreSource(store), l.Asset)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, level := range []*Dataset{inPyramid, alone} {
+					g := gridOf(t, level, "band")
+					if got, err := g.Transform(false); err != nil || got != want {
+						t.Errorf("level %d: transform %v, %v; want %v", i, got, err, want)
+					}
+					if i == 0 {
+						continue // as BuildPyramid was given it
+					}
+					// The shape and bounding box are the level's, too.
+					for _, attrs := range []map[string]any{level.Attributes, level.Variables["band"].Attributes} {
+						tr := want
+						if own, err := storedTransform(nil, nodeToPixel(attrs)); err == nil && own != nil {
+							tr = *own
+						}
+						west, south, east, north := arrayBounds(g.Height, g.Width, tr)
+						if s, ok := attrs["spatial:shape"]; ok && fmt.Sprint(s) != fmt.Sprint([]int{g.Height, g.Width}) {
+							t.Errorf("level %d of %d × %d cells: spatial:shape %v", i, g.Height, g.Width, s)
+						}
+						if b, ok := attrs["spatial:bbox"]; ok && fmt.Sprint(b) != fmt.Sprint([]float64{west, south, east, north}) {
+							t.Errorf("level %d: spatial:bbox %v beside the transform %v", i, b, tr)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// BuildPyramid and WriteCRS read the attributes of a dataset as Open does
+// once they are stored.
+func TestSpatialAttributesOfDatasets(t *testing.T) {
+	corner, centre := []float64{10, 0, 500000, 0, -10, 5000000}, []float64{10, 0, 500005, 0, -10, 4999995}
+	declaration := []any{NewAttrs("uuid", SpatialConvention.UUID, "name", "spatial")}
+	for _, attrs := range []Attrs{
+		NewAttrs("spatial:transform", corner, "zarr_conventions", declaration),
+		NewAttrs("spatial:transform", centre, "spatial:registration", "node", "zarr_conventions", declaration),
+	} {
+		ds := bandSpec(t, 4, 4, nil, nil)
+		ds.Attrs = attrs
+		if err := ds.WriteCRS(mustCode(t, "EPSG:32633"), nil); err != nil {
+			t.Fatal(err)
+		}
+		if gt, _ := ds.Variable("spatial_ref").Attrs.Get("GeoTransform"); gt != "500000.0 10.0 0.0 5000000.0 0.0 -10.0" {
+			t.Errorf("WriteCRS writes GeoTransform %v beside %v", gt, attrs)
+		}
+	}
+	ds := bandSpec(t, 4, 4, nil, nil)
+	ds.Variables[0].Dims = []string{"row", "col"}
+	ds.Attrs = NewAttrs("spatial:dimensions", []string{"row", "col"}, "zarr_conventions", declaration)
+	if _, err := BuildPyramid(ds, &PyramidOptions{Levels: 2}); err != nil {
+		t.Errorf("spatial:dimensions as a []string: %v", err)
 	}
 }
 

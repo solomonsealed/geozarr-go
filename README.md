@@ -303,7 +303,8 @@ Each variable's `Read` and `ReadRegion` decode values as
 - times with pandas' nanosecond rules, or cftime's in the `standard`,
   `proleptic_gregorian`, `julian`, `noleap`, `all_leap`, `360_day` and
   `tai` calendars (returned as `Date` values when they do not fit
-  `datetime64[ns]`);
+  `datetime64[ns]`), counted from a reference date with any offset the CF
+  conventions allow (`hours since 2000-01-01 00:00 -6:00`);
 - timedeltas and booleans.
 
 `Sel` looks labels up as `Dataset.sel` does through pandas indexes:
@@ -509,7 +510,9 @@ rioxarray's `write_crs` and `write_transform` do: in a CF grid mapping
 variable (`crs_wkt`, `spatial_ref`, the CF parameters and `GeoTransform`),
 or with `GeoOptions{Zarr: true}` as the proj and spatial conventions'
 attributes. CRSs from built-in codes are written with the WKT GDAL writes
-for them; CRSs from CF grid mappings as pyproj exports them. Unlike
+for them; CRSs from CF grid mappings as pyproj exports them. Seven codes get
+pyproj's WKT2 instead (EPSG:2163, 3073, 3454, 3973, 3974, 3975 and 9311),
+because GDAL writes another CRS for them, up to 169 km away. Unlike
 rioxarray, they refuse a grid mapping name that would replace a dimension
 or a variable other than a scalar coordinate or grid mapping (rioxarray
 replaces a data variable of that name).
@@ -542,7 +545,9 @@ UUID or schema URL, and reads both, as GDAL (3.13) does.
   dimensions, as `Dataset.coarsen(..., boundary="trim")` reduces them:
   `"average"` takes NumPy's mean (to the bit, NaN left out), `"nearest"`
   the cell at the centre of each window;
-- stored transforms (`GeoTransform`, `spatial:transform`) are rescaled;
+- stored transforms (`GeoTransform`, `spatial:transform`), the dataset's and
+  its arrays', are rescaled, and have pixel registration in the coarser
+  levels;
 - the group's attributes lay the levels out (`"0"`, `"1"`, ...) with the
   multiscales convention, each level's `spatial:transform` and
   `spatial:shape`, and the dataset's spatial and proj properties.
