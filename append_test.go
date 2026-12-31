@@ -3,6 +3,7 @@ package geozarr_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -79,20 +80,23 @@ func chunked(t *testing.T, name string, dims []string, shape []uint64, values ..
 }
 
 // series is a dataset with the steps from start to start+n along time: a
-// coordinate, two variables, the second with chunks of missing values only,
-// and one without time, which changes with start.
+// coordinate, two variables, the second with a codec that rounds to 16ths
+// and chunks of missing values only, and one without time, which changes
+// with start.
 func series(t *testing.T, start, n int) *geo.DatasetSpec {
 	t.Helper()
 	times, temp, wind := make([]float64, n), make([]float64, n), make([]float64, 2*n)
 	for i := range n {
-		times[i], temp[i], wind[2*i], wind[2*i+1] = float64(start+i), float64(280+start+i), float64(start+i), math.NaN()
+		times[i], temp[i], wind[2*i], wind[2*i+1] = float64(start+i), float64(280+start+i), float64(start+i)+0.3, math.NaN()
 	}
-	return &geo.DatasetSpec{Attrs: geo.NewAttrs("steps", start+n), Variables: []*geo.VariableSpec{
+	ds := &geo.DatasetSpec{Attrs: geo.NewAttrs("steps", start+n), Variables: []*geo.VariableSpec{
 		chunked(t, "time", []string{"time"}, []uint64{uint64(n)}, times...),
 		chunked(t, "height", []string{"y"}, []uint64{2}, float64(start), float64(start+1)),
 		chunked(t, "t2m", []string{"time"}, []uint64{uint64(n)}, temp...),
 		chunked(t, "wind", []string{"time", "y"}, []uint64{uint64(n), 2}, wind...),
 	}}
+	ds.Variable("wind").Encoding["filters"] = []zarr.CodecSpec{{Name: "numcodecs.quantize", Configuration: json.RawMessage(`{"digits": 1, "dtype": "<f8"}`)}}
+	return ds
 }
 
 // describeSeries returns the length of a series whose values are right, or
@@ -112,7 +116,7 @@ func describeSeries(s zarr.Store, path string) string {
 			return err.Error()
 		}
 		for i, x := range v {
-			want := map[string]float64{"time": float64(i), "t2m": float64(280 + i), "wind": float64(i / 2)}[name]
+			want := map[string]float64{"time": float64(i), "t2m": float64(280 + i), "wind": float64(i/2) + 0.3125}[name]
 			if missing := name == "wind" && i%2 == 1; missing != math.IsNaN(x) || !missing && x != want {
 				return fmt.Sprintf("%s[%d] is %v", name, i, x)
 			}
@@ -128,12 +132,12 @@ func describeSeries(s zarr.Store, path string) string {
 // arrays of different lengths, and only for readers without consolidated
 // metadata.
 func TestAppendSurvivesFailures(t *testing.T) {
-	const once, always, forGood = 0, 1, 2
+	const always, forGood = 1, 2
 	kinds := []struct {
 		name   string
 		writes bool // for the operations that change the store
 		done   bool // the operation is done all the same
-		lasts  int  // it fails once, always, or for good, with all others after it
+		lasts  int  // it fails always, or for good with all others after it, not just once
 		cancel bool // the context is cancelled
 	}{
 		{name: "fails"},
@@ -253,17 +257,26 @@ func b2i(b bool) int {
 // stored. No document is stored twice, or without a change.
 func TestReadersDuringAppend(t *testing.T) {
 	for _, format := range []int{2, 3} {
-		for _, consolidated := range []bool{true, false} {
-			t.Run(fmt.Sprintf("v%d/consolidated=%v", format, consolidated), func(t *testing.T) {
+		for _, c := range []struct {
+			path         string
+			consolidated bool // the group is, and the root
+			apart        int  // the changes after which the lengths are apart
+		}{{"", true, 0}, {"", false, 2}, {"a", true, 0}} {
+			t.Run(fmt.Sprintf("v%d/%q/consolidated=%v", format, c.path, c.consolidated), func(t *testing.T) {
 				s := zarr.NewMemoryStore()
-				if err := geo.Write(t.Context(), s, "", series(t, 0, 6), &geo.WriteOptions{ZarrFormat: format, Consolidated: &consolidated}); err != nil {
+				if err := geo.Write(t.Context(), s, c.path, series(t, 0, 6), &geo.WriteOptions{ZarrFormat: format, Consolidated: &c.consolidated}); err != nil {
 					t.Fatal(err)
+				}
+				if c.path != "" {
+					if _, err := zarr.ConsolidateMetadata(t.Context(), s, c.path); err != nil {
+						t.Fatal(err)
+					}
 				}
 				var seen []string // what a reader finds after each change of the store
 				docs := map[string]string{}
 				watched := &opStore{s: s, hook: func(op, key string, done bool) error {
 					if changes(op) && done {
-						seen = append(seen, describeSeries(s, ""))
+						seen = append(seen, describeSeries(s, c.path))
 					}
 					if op == "Set" && isDocument(key) {
 						doc, _, _ := s.Get(t.Context(), key, zarr.ByteRange{})
@@ -274,18 +287,18 @@ func TestReadersDuringAppend(t *testing.T) {
 					}
 					return nil
 				}}
-				if err := geo.Write(t.Context(), watched, "", series(t, 6, 5), &geo.WriteOptions{AppendDim: "time", Consolidated: &consolidated}); err != nil {
+				if err := geo.Write(t.Context(), watched, c.path, series(t, 6, 5), &geo.WriteOptions{AppendDim: "time", Consolidated: &c.consolidated}); err != nil {
 					t.Fatal(err)
 				}
 				apart := 0
 				for i, got := range seen {
 					apart += b2i(strings.Contains(got, "conflicting lengths"))
-					if last := i == len(seen)-1; last != (got == "11 steps") || !last && got != "6 steps" && consolidated {
+					if last := i == len(seen)-1; last != (got == "11 steps") || !last && got != "6 steps" && c.apart == 0 {
 						t.Errorf("after change %d of %d: %s", i+1, len(seen), got)
 					}
 				}
-				if want := map[bool]int{true: 0, false: 2}[consolidated]; apart != want {
-					t.Errorf("the lengths are apart after %d changes, want %d", apart, want)
+				if apart != c.apart {
+					t.Errorf("the lengths are apart after %d changes, want %d", apart, c.apart)
 				}
 			})
 		}
@@ -380,39 +393,57 @@ func TestAppendToDamagedChunk(t *testing.T) {
 // where the program stopped before it had stored them. Otherwise another
 // program has made them longer.
 func TestAppendToLongerArrays(t *testing.T) {
+	steps := func(start, n int) *geo.DatasetSpec {
+		ds, counts, labels := series(t, start, n), make([]int32, n), make([]string, n)
+		for i := range n {
+			counts[i], labels[i] = int32(start+i), fmt.Sprint("step ", start+i)
+		}
+		for _, v := range []*geo.VariableSpec{ints(t, "count", "time", counts...), strs(t, "label", "time", labels...)} {
+			v.Encoding = map[string]any{"chunks": []int{4}}
+			ds.Variables = append(ds.Variables, v)
+		}
+		return ds
+	}
 	for _, format := range []int{2, 3} {
 		array, summary, chunk := "/zarr.json", "zarr.json", "/c/2"
 		if format == 2 {
 			array, summary, chunk = "/.zarray", ".zmetadata", "/2"
 		}
-		old, s := zarr.NewMemoryStore(), zarr.NewMemoryStore()
-		if err := geo.Write(t.Context(), s, "", series(t, 0, 6), &geo.WriteOptions{ZarrFormat: format}); err != nil {
+		base := zarr.NewMemoryStore()
+		if err := geo.Write(t.Context(), base, "", steps(0, 6), &geo.WriteOptions{ZarrFormat: format}); err != nil {
 			t.Fatal(err)
 		}
-		old = copyStore(t, s)
 		opts := &geo.WriteOptions{AppendDim: "time"}
-		if err := geo.Write(t.Context(), s, "", series(t, 6, 5), opts); err != nil {
+		appended := copyStore(t, base)
+		if err := geo.Write(t.Context(), appended, "", steps(6, 5), opts); err != nil {
 			t.Fatal(err)
 		}
-		appended := snapshot(t, s)
+		other := func(name string, v *geo.VariableSpec) *geo.DatasetSpec {
+			ds := steps(6, 5)
+			ds.Variable(name).Data = v.Data
+			return ds
+		}
+		const refused = `dimension "time" has length 11 in `
 		for _, c := range []struct {
-			name     string
-			old      []string // these keys are as they were before the append
-			missing  []string // these chunks were not stored
-			start, n int      // the steps to append
-			want     string
+			name    string
+			old     []string // these keys are as they were before the append
+			missing []string // these chunks were not stored
+			ds      *geo.DatasetSpec
+			want    string
 		}{
-			{"consolidated metadata is old, same steps", []string{summary}, nil, 6, 5, "11 steps"},
-			{"consolidated metadata is old, next steps", []string{summary}, nil, 11, 3, "14 steps"},
-			{"consolidated metadata is old, as many steps", []string{summary}, nil, 11, 5, "16 steps"},
-			{"one array is short, same steps", []string{summary, "wind" + array}, nil, 6, 5, "11 steps"},
-			{"values are missing, same steps", []string{summary, "wind" + array}, []string{"t2m" + chunk}, 6, 5, "11 steps"},
-			{"one array is short, other steps", []string{summary, "wind" + array}, nil, 7, 5, `dimension "time" has length 11 in "time" and 6 in others`},
-			{"one array is short, fewer steps", []string{summary, "wind" + array}, nil, 6, 4, `dimension "time" has length 11 in "time" and 6 in others`},
+			{"consolidated metadata is old, same steps", []string{summary}, nil, steps(6, 5), "11 steps"},
+			{"consolidated metadata is old, next steps", []string{summary}, nil, steps(11, 3), "14 steps"},
+			{"consolidated metadata is old, as many steps", []string{summary}, nil, steps(11, 5), "16 steps"},
+			{"one array is short, same steps", []string{summary, "wind" + array}, nil, steps(6, 5), "11 steps"},
+			{"values are missing, same steps", []string{summary, "wind" + array}, []string{"t2m" + chunk, "count" + chunk, "label" + chunk}, steps(6, 5), "11 steps"},
+			{"one array is short, other steps", []string{summary, "wind" + array}, nil, steps(7, 5), refused},
+			{"one array is short, fewer steps", []string{summary, "wind" + array}, nil, steps(6, 4), refused},
+			{"one array is short, other counts", []string{summary, "wind" + array}, nil, other("count", ints(t, "", "time", 6, 7, 8, 9, 11)), refused + `"count"`},
+			{"one array is short, other labels", []string{summary, "wind" + array}, nil, other("label", strs(t, "", "time", "step 6", "step 7", "", "step 9", "step 10")), refused + `"label"`},
 		} {
-			s := copyStore(t, s)
+			s := copyStore(t, appended)
 			for _, key := range c.old {
-				doc, _, _ := old.Get(t.Context(), key, zarr.ByteRange{})
+				doc, _, _ := base.Get(t.Context(), key, zarr.ByteRange{})
 				if now, _, _ := s.Get(t.Context(), key, zarr.ByteRange{}); doc == nil || bytes.Equal(doc, now) {
 					t.Fatalf("v%d: the append has not changed %s", format, key)
 				}
@@ -429,7 +460,7 @@ func TestAppendToLongerArrays(t *testing.T) {
 				}
 			}
 			before := snapshot(t, s)
-			err := geo.Write(t.Context(), s, "", series(t, c.start, c.n), opts)
+			err := geo.Write(t.Context(), s, "", c.ds, opts)
 			if !strings.HasSuffix(c.want, " steps") {
 				if err == nil || !strings.Contains(err.Error(), c.want) {
 					t.Errorf("v%d, %s: got %v, want %q", format, c.name, err, c.want)
@@ -446,8 +477,8 @@ func TestAppendToLongerArrays(t *testing.T) {
 			if got := describeSeries(s, ""); got != c.want {
 				t.Errorf("v%d, %s: %s, want %s", format, c.name, got, c.want)
 			}
-			if got := snapshot(t, s); c.want == "11 steps" && !maps.Equal(got, appended) {
-				t.Errorf("v%d, %s: the store differs: %v", format, c.name, changedKeys(appended, got))
+			if got, want := snapshot(t, s), snapshot(t, appended); c.want == "11 steps" && !maps.Equal(got, want) {
+				t.Errorf("v%d, %s: the store differs: %v", format, c.name, changedKeys(want, got))
 			}
 		}
 	}

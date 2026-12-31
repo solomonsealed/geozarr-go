@@ -163,20 +163,20 @@ func (s *stage) publish(ctx context.Context, path string) error {
 		}
 	}
 	keys := slices.DeleteFunc(slices.Clone(s.keys), func(key string) bool { return s.old[key] != nil && bytes.Equal(s.old[key], s.docs[key]) })
+	// What decides on the length for readers comes last. The documents of a
+	// node stay in zarr-go's order, the one that makes it a node last.
 	depth := strings.Count(joinKey(path, "zarr.json"), "/")
 	order := func(key string) int {
 		at, summary := strings.Count(key, "/"), []byte(`"consolidated_metadata"`)
 		switch {
-		case at > depth && strings.HasSuffix(key, ".zattrs"):
-			return 1 // the dimensions of a new Zarr v2 array, before its .zarray
 		case at > depth:
-			return 2 // an array
+			return 1 // an array
 		case !strings.HasSuffix(key, ".zmetadata") && !bytes.Contains(s.docs[key], summary) && !bytes.Contains(s.old[key], summary):
 			return 0 // a group without consolidated metadata, before and after
 		case at < depth:
-			return 3 // the consolidated metadata of a group above
+			return 2 // the consolidated metadata of a group above
 		}
-		return 4 // that of the group itself, by which its readers go
+		return 3 // that of the group itself
 	}
 	slices.SortStableFunc(keys, func(a, b string) int { return order(a) - order(b) })
 	for i, key := range keys {
@@ -254,10 +254,14 @@ func (w *writer) resume(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("%w (variable %q)", err, wv.name)
 			}
-			if apart {
-				addMissing(stored, wv.nd, wv.arr.FillValue())
+			nd, err := readBack(ctx, wv.arr, at, wv.nd)
+			if err != nil {
+				return fmt.Errorf("%w (variable %q)", err, wv.name)
 			}
-			same = sameValues(stored, wv.nd)
+			if apart {
+				addMissing(stored, nd, wv.arr.FillValue())
+			}
+			same = sameValues(stored, nd)
 		}
 		switch {
 		case !same && apart:
@@ -271,6 +275,20 @@ func (w *writer) resume(ctx context.Context) error {
 		wv.start[axis], wv.resize[axis] = start, end
 	}
 	return nil
+}
+
+// readBack returns the values that arr would give back for nd at start.
+// Codecs such as bitround change them.
+func readBack(ctx context.Context, arr *zarr.Array, start []uint64, nd *zarr.NDArray) (*zarr.NDArray, error) {
+	m := arr.Metadata()
+	scratch, err := zarr.NewArrayFromMetadata(m, zarr.StoreChunks(zarr.NewMemoryStore(), "", m.ChunkKeyEncoding), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := scratch.Write(ctx, start, nd); err != nil {
+		return nil, err
+	}
+	return scratch.Read(ctx, start, nd.Shape)
 }
 
 // addMissing replaces the values of stored that are fill, which is what was
