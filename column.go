@@ -40,14 +40,6 @@ func (c *column) len() int {
 // columnOf returns the values of nd, whose NumPy dtype is dt.
 func columnOf(nd *zarr.NDArray, dt dtype) (column, error) {
 	c := column{dt: dt}
-	if dt.kind == 'M' || dt.kind == 'm' {
-		n := nd.Len()
-		c.i = make([]int64, n)
-		for k := range n {
-			c.i[k] = int64(binary.LittleEndian.Uint64(nd.Data[8*k:]))
-		}
-		return c, nil
-	}
 	vals, err := nd.Values()
 	if err != nil {
 		return c, err

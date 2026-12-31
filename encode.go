@@ -23,7 +23,8 @@ type VariableSpec struct {
 	Dims []string
 	// Data holds the values: Values (an array of any type NumPy has;
 	// datetime64 and timedelta64 in seconds, milliseconds, microseconds or
-	// nanoseconds) or Dates (cftime dates, of Data.Shape).
+	// nanoseconds) or Dates (cftime dates, of Data.Shape). A nil Dates
+	// slice counts as zero dates. With no Shape, Dates is one-dimensional.
 	Data *Data
 	// Attrs are the variable's attributes, in order.
 	Attrs Attrs
@@ -144,9 +145,12 @@ func newEncVar(spec *VariableSpec) (*encVar, error) {
 	case d == nil:
 		return nil, fmt.Errorf("geozarr: variable %q has no data", spec.Name)
 	case d.Values == nil:
-		v.dates, v.shape = d.Dates, d.Shape
-		if d.Shape == nil {
-			v.shape = []uint64{uint64(len(d.Dates))}
+		v.dates, v.shape = d.Dates, spec.shape()
+		if !datesMatchShape(v.dates, v.shape) {
+			return nil, fmt.Errorf("geozarr: the dates do not match their shape %v (variable %q)", v.shape, v.name)
+		}
+		if v.dates == nil {
+			v.dates = []Date{} // dtype distinguishes dates from other values by a non-nil slice.
 		}
 	default:
 		v.shape = d.Values.Shape
@@ -172,6 +176,21 @@ func newEncVar(spec *VariableSpec) (*encVar, error) {
 		return nil, fmt.Errorf("geozarr: variable %q has %d dimensions for values of shape %v", v.name, len(v.dims), v.shape)
 	}
 	return v, nil
+}
+
+// datesMatchShape compares the count without overflowing the shape product.
+func datesMatchShape(dates []Date, shape []uint64) bool {
+	if len(dates) == 0 {
+		return slices.Contains(shape, 0)
+	}
+	n := uint64(len(dates))
+	for _, size := range shape {
+		if size == 0 || n%size != 0 {
+			return false
+		}
+		n /= size
+	}
+	return n == 1
 }
 
 // encodingDType returns the "dtype" encoding as a NumPy dtype, nil if
@@ -422,6 +441,15 @@ func chooseEncodingFloat(t dtype, enc pyDict) (dtype, error) {
 	return dtFloat64, nil
 }
 
+// fillInteger truncates a float before range checking or wrapping it.
+func fillInteger(f float64) (*big.Int, error) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil, fmt.Errorf("geozarr: cannot convert float %v to integer", f)
+	}
+	n, _ := new(big.Float).SetFloat64(f).Int(nil)
+	return n, nil
+}
+
 // typedScalar returns dt.type(x): x converted to a NumPy scalar of dt.
 func typedScalar(x any, dt dtype) (scalar, error) {
 	s, err := goScalar(x)
@@ -442,11 +470,10 @@ func typedScalar(x any, dt dtype) (scalar, error) {
 		case s.i != nil || s.dt.kind == 'b':
 			n = s.bigInt()
 		case s.dt.kind == 'f':
-			f := s.f
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return scalar{}, fmt.Errorf("geozarr: cannot convert float %v to integer", f)
+			n, err = fillInteger(s.f)
+			if err != nil {
+				return scalar{}, err
 			}
-			n, _ = new(big.Float).SetFloat64(math.Trunc(f)).Int(nil)
 		default:
 			return scalar{}, fmt.Errorf("geozarr: cannot convert %v to %s", s, dt)
 		}
@@ -476,7 +503,10 @@ func encodeUnsignedFill(x any, dt dtype) (scalar, error) {
 	}
 	n := s.bigInt()
 	if s.i == nil && s.dt.kind == 'f' {
-		n, _ = new(big.Float).SetFloat64(math.Trunc(s.f)).Int(nil)
+		n, err = fillInteger(s.f)
+		if err != nil {
+			return scalar{}, err
+		}
 	}
 	lo, hi := intRange(dt)
 	if n.Cmp(lo) >= 0 && n.Cmp(hi) <= 0 {
@@ -545,23 +575,23 @@ func (v *encVar) encodeMask() error {
 		}
 	}
 	if mv != nil {
+		// Check an unsigned missing_value even when _FillValue supplies
+		// the value to store for both.
+		if hasUnsigned {
+			s, err := encodeUnsignedFill(mv, dt)
+			if err != nil {
+				return err
+			}
+			v.enc["missing_value"] = s
+		}
 		if a, ok := v.attrs.Get("_FillValue"); ok {
 			v.enc["missing_value"] = a
-		} else {
-			switch {
-			case hasUnsigned:
-				s, err := encodeUnsignedFill(mv, dt)
-				if err != nil {
-					return err
-				}
-				v.enc["missing_value"] = s
-			case !packed:
-				s, err := typedScalar(mv, dt)
-				if err != nil {
-					return err
-				}
-				v.enc["missing_value"] = s
+		} else if !hasUnsigned && !packed {
+			s, err := typedScalar(mv, dt)
+			if err != nil {
+				return err
 			}
+			v.enc["missing_value"] = s
 		}
 		if fill, err = v.popTo("missing_value"); err != nil {
 			return err

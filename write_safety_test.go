@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -96,6 +97,14 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 		v.Attrs, v.Encoding = attrs, enc
 		return v
 	}
+	unsigned := func(fill map[string]any) *geo.DatasetSpec {
+		fill["dtype"], fill["_Unsigned"] = "int8", "true"
+		return ds(with(floats(t, "data", []string{"x"}, 2), nil, fill))
+	}
+	timeArray := func(dt zarr.DataType, size int) *geo.DatasetSpec {
+		a := &zarr.NDArray{Shape: []uint64{2}, DataType: dt, Data: make([]byte, size)}
+		return ds(&geo.VariableSpec{Name: "t", Dims: []string{"t"}, Data: &geo.Data{Values: a}})
+	}
 	now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
 	latin1 := &geo.VariableSpec{Name: "names", Dims: []string{"y"}, Data: &geo.Data{Values: &zarr.NDArray{
 		Shape: []uint64{1}, DataType: zarr.MustDataType("string"), Strings: []string{"Z\xfcrich"}}}}
@@ -165,6 +174,25 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 				geo.WriteOptions{Mode: "w"}, `cannot write time.Time as JSON (attribute "bounds") (variable "data")`},
 			{"attribute that is an empty number", ds(with(ints(t, "data", "x", 3, 4), geo.NewAttrs("valid", json.Number("")), nil)),
 				geo.WriteOptions{Mode: "w"}, `cannot write json.Number "" as JSON (attribute "valid") (variable "data")`},
+			{"unsigned NaN fill", unsigned(map[string]any{"_FillValue": math.NaN()}),
+				geo.WriteOptions{Mode: "w"}, "cannot convert float NaN to integer"},
+			{"unsigned infinite fill", unsigned(map[string]any{"_FillValue": math.Inf(1)}),
+				geo.WriteOptions{Mode: "w"}, "cannot convert float +Inf to integer"},
+			{"unsigned NaN missing value", unsigned(map[string]any{"missing_value": float32(math.NaN())}),
+				geo.WriteOptions{Mode: "w"}, "cannot convert float NaN to integer"},
+			{"unsigned infinite missing value", unsigned(map[string]any{"missing_value": math.Inf(-1)}),
+				geo.WriteOptions{Mode: "w"}, "cannot convert float -Inf to integer"},
+			{"unsigned finite fill and infinite missing value", unsigned(map[string]any{"_FillValue": 255, "missing_value": math.Inf(1)}),
+				geo.WriteOptions{Mode: "w"}, "cannot convert float +Inf to integer"},
+			{"short datetime64", timeArray(zarr.Datetime64("ns", 1), 8), geo.WriteOptions{Mode: "w"}, "8 bytes for shape [2]"},
+			{"long datetime64", timeArray(zarr.Datetime64("ns", 1), 17), geo.WriteOptions{Mode: "w"}, "17 bytes for shape [2]"},
+			{"short timedelta64", timeArray(zarr.Timedelta64("s", 1), 15), geo.WriteOptions{Mode: "w"}, "15 bytes for shape [2]"},
+			{"long timedelta64", timeArray(zarr.Timedelta64("s", 1), 24), geo.WriteOptions{Mode: "w"}, "24 bytes for shape [2]"},
+			{"no data", ds(&geo.VariableSpec{Name: "t"}), geo.WriteOptions{Mode: "w"}, `variable "t" has no data`},
+			{"neither values nor dates", ds(&geo.VariableSpec{Name: "t", Dims: []string{"t"}, Data: &geo.Data{Shape: []uint64{2}}}),
+				geo.WriteOptions{Mode: "w"}, `do not match their shape [2] (variable "t")`},
+			{"empty dates for a scalar", ds(&geo.VariableSpec{Name: "t", Data: &geo.Data{Shape: []uint64{}, Dates: []geo.Date{}}}),
+				geo.WriteOptions{Mode: "w"}, `do not match their shape [] (variable "t")`},
 			{"fewer dates than their shape", ds(&geo.VariableSpec{Name: "t", Dims: []string{"t"}, Data: &geo.Data{Shape: []uint64{2}, Dates: []geo.Date{{Year: 2024, Month: 1, Day: 1, Calendar: "noleap"}}}}),
 				geo.WriteOptions{Mode: "w"}, `do not match their shape [2] (variable "t")`},
 			{"fewer strings than their shape", ds(&geo.VariableSpec{Name: "names", Dims: []string{"y"}, Data: &geo.Data{Values: &zarr.NDArray{Shape: []uint64{2}, DataType: zarr.MustDataType("string"), Strings: []string{"a"}}}}),
@@ -209,6 +237,54 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 					t.Errorf("data reads %v", got)
 				}
 			})
+		}
+	}
+}
+
+func TestWriteEmptyDates(t *testing.T) {
+	ctx := t.Context()
+	for _, format := range []int{2, 3} {
+		for _, dates := range [][]geo.Date{nil, {}} {
+			t.Run(fmt.Sprintf("v%d/nil=%t", format, dates == nil), func(t *testing.T) {
+				s := zarr.NewMemoryStore()
+				data := &geo.Data{Dates: dates, Shape: []uint64{0}}
+				spec := &geo.DatasetSpec{Variables: []*geo.VariableSpec{{Name: "time", Dims: []string{"time"}, Data: data}}}
+				if err := geo.Write(ctx, s, "", spec, &geo.WriteOptions{ZarrFormat: format}); err != nil {
+					t.Fatal(err)
+				}
+				ds, err := geo.Open(ctx, geo.StoreSource(s), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				v := ds.Variable("time")
+				if v == nil || !slices.Equal(v.Shape, []uint64{0}) || v.DataType() != "float64" {
+					t.Fatalf("want an empty float64 time axis, got %v", v)
+				}
+				got, err := v.Read(ctx)
+				if err != nil || got.Len() != 0 {
+					t.Fatalf("read empty axis: %v, %v", got, err)
+				}
+			})
+		}
+	}
+}
+
+// A finite fill outside int8 still truncates and wraps: 255.5 becomes -1.
+func TestWriteUnsignedFill(t *testing.T) {
+	a, err := zarr.FromSlice([]uint64{4}, []float64{1, 200, 255, math.NaN()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"_FillValue", "missing_value"} {
+		s := zarr.NewMemoryStore()
+		v := &geo.VariableSpec{Name: "data", Dims: []string{"x"}, Data: &geo.Data{Values: a},
+			Encoding: map[string]any{"dtype": "int8", "_Unsigned": "true", key: 255.5}}
+		if err := geo.Write(t.Context(), s, "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{v}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := values(t, s, "", "data")
+		if len(got) != 4 || got[0] != 1 || got[1] != 200 || !math.IsNaN(got[2]) || !math.IsNaN(got[3]) {
+			t.Errorf("%s: read back %v", key, got)
 		}
 	}
 }
