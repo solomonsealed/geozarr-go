@@ -254,7 +254,7 @@ func TestMultiscalesUnusableScales(t *testing.T) {
 
 // Each level derives from the next in the list, so that going through the list
 // again until there is no new size takes the cube of its length.
-func TestLevelForManyLevels(t *testing.T) {
+func TestLevelForWorstOrder(t *testing.T) {
 	const n = 5000
 	m := &Multiscales{Layout: make([]Level, n)}
 	for i := range n - 1 {
