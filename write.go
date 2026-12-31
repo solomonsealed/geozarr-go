@@ -26,9 +26,9 @@ type WriteOptions struct {
 	// ZarrFormat is 3 (the default) or 2, for a new group.
 	ZarrFormat int
 	// Consolidated, if false, leaves out consolidating the store's root,
-	// which Write does by default, except in mode "r+". Consolidated
-	// metadata already in the store is kept current either way (see
-	// Write).
+	// which Write does by default, except in mode "r+", and which needs a
+	// store that can list its keys. Consolidated metadata already in the
+	// store is kept current either way (see Write).
 	Consolidated *bool
 	// AppendDim is the dimension to append along.
 	AppendDim string
@@ -58,8 +58,11 @@ type WriteOptions struct {
 // lengths for one dimension, such as an append that leaves out a variable
 // with the appended dimension, or a new variable shorter than the
 // dimension. If the store fails partway through, what was written before
-// the failure stays, and the error names the variable being written. Variable
-// names identify direct children of the group and cannot contain '/'.
+// the failure stays, and the error names the variable being written. The
+// store's metadata is consolidated last, which reads every node of the
+// store: if one cannot be read, the error says that the dataset is written.
+// Variable names identify direct children of the group: they cannot contain
+// '/' or NUL, or be the name of a metadata document, such as "zarr.json".
 //
 // Rewriting a Zarr v3 group's attributes drops the consolidated metadata
 // in its zarr.json, as zarr-python does. The other consolidated metadata
@@ -101,6 +104,10 @@ type writer struct {
 	existing *Dataset          // the group as it was, for modes other than "w"
 	arrays   map[string]bool   // its arrays
 	dims     map[string]uint64 // the dataset's dimensions
+
+	consolidate bool            // consolidate the store's root
+	empty       bool            // nothing is at the group's path when apply creates it
+	listed      map[string]bool // the names found there otherwise (see checkFree)
 
 	// What prepare decided, for apply to write.
 	create     bool        // create the group (it is not there, in mode "a" or "a-")
@@ -152,6 +159,10 @@ func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *Wri
 		return nil, fmt.Errorf("geozarr: the only supported options for mode are 'w', 'w-', 'a', 'a-', and 'r+', but mode=%q", mode)
 	}
 	w.mode = mode
+	w.consolidate = mode != "r+" && (w.opts.Consolidated == nil || *w.opts.Consolidated)
+	_, lists := store.(zarr.ListableStore)
+	_, clears := store.(zarr.DirDeleter)
+	w.empty = mode == "w" && (lists || clears) // it is cleared first
 	w.format = w.opts.ZarrFormat
 	if w.format == 0 {
 		w.format = 3
@@ -161,8 +172,8 @@ func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *Wri
 		if v.Name == "" {
 			return nil, fmt.Errorf("geozarr: invalid name '' for a variable: names must have at least one character")
 		}
-		if strings.Contains(v.Name, "/") {
-			return nil, fmt.Errorf("geozarr: invalid name %q for a variable: names cannot contain '/'", v.Name)
+		if strings.ContainsAny(v.Name, "/\x00") {
+			return nil, fmt.Errorf("geozarr: invalid name %q for a variable: names cannot contain '/' or NUL", v.Name)
 		}
 		if names[v.Name] {
 			return nil, fmt.Errorf("geozarr: variable name %q appears more than once in the dataset", v.Name)
@@ -287,7 +298,10 @@ func (w *writer) prepare(ctx context.Context) error {
 		}
 		w.vars = append(w.vars, wv)
 	}
-	return w.checkDims()
+	if err := w.checkDims(); err != nil {
+		return err
+	}
+	return w.checkConsolidation(ctx)
 }
 
 // apply writes what prepare decided: the group, its attributes, each
@@ -316,16 +330,15 @@ func (w *writer) apply(ctx context.Context) error {
 	if w.mode == "r+" {
 		return nil // nothing that consolidated metadata holds changed
 	}
-	consolidate := w.opts.Consolidated == nil || *w.opts.Consolidated
 	// The summaries below the root first: consolidating the root reads
 	// them in zarr-go before v0.1.0.
-	if err := w.refreshSummaries(ctx, consolidate); err != nil {
-		return err
+	err := w.refreshSummaries(ctx, w.consolidate)
+	if err == nil && w.consolidate {
+		_, err = zarr.ConsolidateMetadata(ctx, w.store, "")
 	}
-	if consolidate {
-		if _, err := zarr.ConsolidateMetadata(ctx, w.store, ""); err != nil {
-			return err
-		}
+	if err != nil {
+		// Another node of the store, which zarr-go cannot read, is enough.
+		return fmt.Errorf("geozarr: the dataset is written, but the store's consolidated metadata is not up to date: %w", err)
 	}
 	return nil
 }
@@ -374,7 +387,11 @@ func (w *writer) checkDims() error {
 func (w *writer) openGroup(ctx context.Context) error {
 	w.arrays = map[string]bool{}
 	w.existing = &Dataset{Dims: map[string]uint64{}, Variables: map[string]*Variable{}}
-	if w.mode != "w" && w.mode != "w-" {
+	if w.mode == "w" || w.mode == "w-" {
+		if err := w.checkFree(ctx, ""); err != nil {
+			return err
+		}
+	} else {
 		g, err := zarr.OpenGroup(ctx, w.store, w.path, nil)
 		switch {
 		case errors.Is(err, zarr.ErrNotFound) && w.mode != "r+":
@@ -587,13 +604,17 @@ func dtypeOfName(name string) dtype {
 	return dt
 }
 
-// encodeAttrs is encode_zarr_attr_value of every attribute.
+// encodeAttrs is encode_zarr_attr_value of every attribute, and refuses
+// those that JSON cannot hold.
 func encodeAttrs(attrs Attrs) (Attrs, error) {
 	out := make(Attrs, len(attrs))
 	for i, a := range attrs {
 		v, err := attrValue(a.Value)
+		if err == nil {
+			err = checkJSON(v)
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w (attribute %q)", err, a.Key)
 		}
 		out[i] = Attr{a.Key, v}
 	}
@@ -685,10 +706,16 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 	if err != nil {
 		return nil, err
 	}
+	if err := checkLength(nd); err != nil {
+		return nil, err
+	}
 	wv := &writeVar{name: ev.name, dims: ev.dims, path: joinKey(w.path, ev.name), nd: nd, start: make([]uint64, len(ev.dims))}
 	if w.mode != "w" && w.arrays[ev.name] {
 		if wv.arr, err = zarr.OpenArray(ctx, w.store, wv.path, w.arrayOptions(ev)); err != nil {
 			return nil, err
+		}
+		if n := wv.arr.NDim(); n != len(ev.dims) {
+			return nil, fmt.Errorf("geozarr: the array has %d dimensions, and the group's consolidated metadata says %v", n, ev.dims)
 		}
 		if axis := slices.Index(ev.dims, w.opts.AppendDim); axis >= 0 {
 			wv.resize = slices.Clone(wv.arr.Shape())
@@ -700,23 +727,25 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 				wv.start[i] = uint64(r[0])
 			}
 		}
-		return wv, nil
+		return wv, w.fitExisting(ctx, wv, ev)
 	}
-	if w.mode == "a" || w.mode == "a-" {
-		// A node that is not one of the group's variables, such as a
-		// subgroup: creating the array would fail, after the group's
-		// attributes and the variables before it were written.
-		if _, err := zarr.Open(ctx, w.store, wv.path, nil); err == nil {
-			return nil, fmt.Errorf("%w: %q", zarr.ErrExists, wv.path)
-		} else if !errors.Is(err, zarr.ErrNotFound) {
-			return nil, err
-		}
+	// A node that is not one of the group's variables, such as a subgroup,
+	// can be in the way.
+	if err := w.checkFree(ctx, ev.name); err != nil {
+		return nil, err
 	}
 	if wv.spec, err = w.arraySpec(ev, nd, fill); err != nil {
 		return nil, err
 	}
 	wv.opts = w.arrayOptions(ev)
-	if _, err := zarr.CreateArray(ctx, zarr.NewMemoryStore(), wv.path, wv.spec, &zarr.CreateOptions{Options: *wv.opts}); err != nil {
+	scratch, err := zarr.CreateArray(ctx, zarr.NewMemoryStore(), wv.path, wv.spec, &zarr.CreateOptions{Options: *wv.opts})
+	if err != nil {
+		return nil, err
+	}
+	if err := tryCodecs(ctx, scratch, wv); err != nil {
+		return nil, err
+	}
+	if err := w.checkName(ctx, ev.name); err != nil {
 		return nil, err
 	}
 	if wv.attrs, err = encodeAttrs(attrs); err != nil {

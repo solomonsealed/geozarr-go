@@ -59,7 +59,7 @@ func (w *writer) refreshSummaries(ctx context.Context, consolidated bool) error 
 	}
 	sub, err := w.consolidateWritten(ctx)
 	if err != nil {
-		return fmt.Errorf("geozarr: updating consolidated metadata: %w", err)
+		return err
 	}
 	for _, s := range found {
 		rel := strings.TrimPrefix(strings.TrimPrefix(w.path, s.group), "/")

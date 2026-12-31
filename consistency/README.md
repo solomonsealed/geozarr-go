@@ -198,6 +198,18 @@ them, and each place is commented in the tests:
   unchanged, and `Pyramid.Write` checks every level before it replaces the
   group. The tests stop a case at its first refused step, so they compare
   only whether both refuse.
+- **Go refuses times for an array of type `datetime64` or `timedelta64`.**
+  xarray appends the numbers it would store in a new variable, such as days
+  since the first appended date, and the array's own type reads them as
+  other times: a date in 2026 becomes 1970-01-01. The generated writes have
+  no such arrays, so none reaches this; `TestRejectedWritesToOtherArrays`
+  in `write_safety_test.go` covers it.
+- **Go refuses a variable with the name of a metadata document**:
+  `zarr.json`, or in Zarr v2 `.zgroup`, `.zarray`, `.zattrs` and
+  `.zmetadata`. On a disk xarray fails after it has replaced the group.
+  Elsewhere it writes the variable, which no reader then lists. The
+  generated names are ordinary, so none reaches this;
+  `TestRejectedWritesPreserveStore` in `write_safety_test.go` covers it.
 - **Go refuses a write that would leave a dimension with two lengths**:
   an append that leaves out a variable with the appended dimension, or a
   new variable longer or shorter than its dimension. xarray writes these,
