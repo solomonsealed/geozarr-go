@@ -285,6 +285,8 @@ func (v *encVar) checkUnits(units, want, got string) error {
 		return nil
 	case units == "":
 		return fmt.Errorf("geozarr: the existing variable has no time units")
+	case v.col.dt.kind == 'i' && allNaT(v.col.i):
+		return nil // the same number in all units
 	}
 	return fmt.Errorf("geozarr: the existing variable is stored as %v in %q, and these times need %q: create it with finer units or a floating-point dtype in its encoding", v.enc["dtype"], units, got)
 }

@@ -88,6 +88,7 @@ func TestTimesIntoExistingVariable(t *testing.T) {
 		{"days in hours", "int64", attrs("units", "hours since 2024-01-01T00:00:00"), datetimes(jan1 + 2*day), appended, []int64{0, 1, 48}, ""},
 		{"seconds in minutes", "int32", attrs("units", "Minutes since 2024-01-01"), datetimes(jan1 + 90), appended, nil, `stored as int32 in "Minutes since 2024-01-01", and these times need "seconds since 2024-01-01"`},
 		{"NaT", "int64", days, datetimes(nat, jan1+2*day), appended, []int64{0, 1, nat, 2}, ""},
+		{"NaT in days from noon", "int64", attrs("units", "days since 2024-01-01 12:00:00"), datetimes(nat), appended, []int64{0, 1, nat}, ""},
 		{"nothing", "int64", days, datetimes(), appended, []int64{0, 1}, ""},
 		{"noleap days", "int64", noleapDays, noleap(2024, 3, 1, 0), appended, []int64{0, 1, 59}, ""},
 		{"noleap hours", "int64", noleapDays, noleap(2024, 1, 2, 6), appended, nil, `these times need "hours since 2024-01-01 00:00:00.000000"`},
