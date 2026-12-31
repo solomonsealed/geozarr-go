@@ -3,6 +3,7 @@ package geozarr
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -146,7 +147,7 @@ func (w *writer) writeSummary(ctx context.Context, s *summary) error {
 // entry comes first: the group's document as a member (Zarr v3), or its
 // .zgroup and .zattrs (Zarr v2).
 func (w *writer) consolidateWritten(ctx context.Context) (Attrs, error) {
-	o := &overlay{ListableStore: w.store.(zarr.ListableStore), set: map[string][]byte{}}
+	o := &overlay{ListableStore: w.store.(zarr.ListableStore), set: maps.Clone(w.stored)}
 	if _, err := zarr.ConsolidateMetadata(ctx, o, w.path); err != nil {
 		return nil, err
 	}
@@ -249,6 +250,37 @@ func spliceV2(members Attrs, rel string, sub Attrs) Attrs {
 		return rank(fi) < rank(fj)
 	})
 	return out
+}
+
+// knowing returns the writer's store, but with the documents of the arrays
+// that the write has created at hand, so that consolidating does not read
+// them back.
+func (w *writer) knowing() zarr.WritableStore {
+	if list, ok := w.store.(zarr.ListableStore); ok {
+		return knowingStore{w.store, list, w.stored}
+	}
+	return w.store
+}
+
+type knowingStore struct {
+	zarr.WritableStore
+	list zarr.ListableStore
+	docs map[string][]byte
+}
+
+func (s knowingStore) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	if doc, ok := s.docs[key]; ok {
+		return byteRange(doc, r), true, nil
+	}
+	return s.WritableStore.Get(ctx, key, r)
+}
+
+func (s knowingStore) List(ctx context.Context, prefix string) ([]string, error) {
+	return s.list.List(ctx, prefix)
+}
+
+func (s knowingStore) ListDir(ctx context.Context, prefix string) ([]string, error) {
+	return s.list.ListDir(ctx, prefix)
 }
 
 // overlay reads a store and keeps what is written to it in memory.

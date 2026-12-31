@@ -131,6 +131,11 @@ type writer struct {
 	empty       bool            // nothing is at the group's path when apply creates it
 	listed      map[string]bool // the names found there otherwise (see checkFree)
 
+	// What apply knows of the store: that the group and those above it are
+	// there, and the documents of the arrays it has created, by key.
+	above  bool
+	stored map[string][]byte
+
 	// What prepare decided, for apply to write.
 	create     bool        // create the group (it is not there, in mode "a" or "a-")
 	groupAttrs Attrs       // the group's encoded attributes (not in mode "r+")
@@ -150,14 +155,22 @@ type writeVar struct {
 	spec  zarr.ArraySpec
 	attrs Attrs // its encoded attributes
 	opts  *zarr.Options
+	meta  *zarr.Metadata
+	docs  []document // what the store will have for it, in the order to store it
 
 	// An existing array, and its shape after an append (nil if unchanged).
 	arr    *zarr.Array
 	resize []uint64
 }
 
+// A document is a metadata document and its key.
+type document struct {
+	key string
+	doc []byte
+}
+
 func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *WriteOptions) (*writer, error) {
-	w := &writer{store: store, path: strings.Trim(path, "/"), ds: ds}
+	w := &writer{store: store, path: strings.Trim(path, "/"), ds: ds, stored: map[string][]byte{}}
 	if opts != nil {
 		w.opts = *opts
 	}
@@ -343,17 +356,16 @@ func (w *writer) apply(ctx context.Context) error {
 	return w.applySummaries(ctx)
 }
 
+// created reports whether the write creates its group.
+func (w *writer) created() bool { return w.mode == "w" || w.mode == "w-" || w.create }
+
 // applyNodes writes the group, its attributes and its variables.
 func (w *writer) applyNodes(ctx context.Context) error {
-	switch {
-	case w.mode == "w" || w.mode == "w-":
+	if w.created() {
 		if _, err := zarr.CreateGroup(ctx, w.store, w.path, zarr.GroupSpec{ZarrFormat: w.format}, &zarr.CreateOptions{Overwrite: w.mode == "w"}); err != nil {
 			return err
 		}
-	case w.create:
-		if _, err := zarr.CreateGroup(ctx, w.store, w.path, zarr.GroupSpec{ZarrFormat: w.format}, nil); err != nil {
-			return err
-		}
+		w.above = true
 	}
 	if w.mode != "r+" {
 		if err := w.writeAttrs(ctx, w.path, w.groupAttrs); err != nil {
@@ -386,7 +398,7 @@ func (w *writer) applySummaries(ctx context.Context) error {
 	// them in zarr-go before v0.1.0.
 	err := w.refreshSummaries(ctx, w.consolidate)
 	if err == nil && w.consolidate {
-		_, err = zarr.ConsolidateMetadata(ctx, w.store, "")
+		_, err = zarr.ConsolidateMetadata(ctx, w.knowing(), "")
 	}
 	if w.stage != nil {
 		if err != nil && w.stage.err != nil {
@@ -748,8 +760,9 @@ func joinKey(p, name string) string {
 
 // prepareVariable makes ready what setVariable writes, as
 // ZarrStore.set_variables does: the fill value, the encoded values and
-// attributes, and either the new array, which it creates in a scratch
-// store to check, or the existing array and where to write in it.
+// attributes, and either the new array, which it creates in memory to check
+// it and to take its documents, or the existing array and where to write in
+// it.
 func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, error) {
 	dt := ev.dtype()
 	attrs := ev.attrs.Clone()
@@ -817,6 +830,7 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 	if err != nil {
 		return nil, err
 	}
+	wv.meta = scratch.Metadata()
 	if err := tryCodecs(ctx, scratch, wv); err != nil {
 		return nil, err
 	}
@@ -833,16 +847,66 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 		}
 		wv.attrs.Set("_ARRAY_DIMENSIONS", dims)
 	}
-	if taken != nil {
-		// It can be the array itself, from an append that was interrupted.
-		if err := (&writer{store: mem, format: w.format}).writeAttrs(ctx, wv.path, wv.attrs); err != nil {
+	if err := (&writer{store: mem, format: w.format}).writeAttrs(ctx, wv.path, wv.attrs); err != nil {
+		return nil, err
+	}
+	names := []string{"zarr.json"}
+	if w.format == 2 {
+		names = []string{".zattrs", ".zarray"} // the one that makes it a node last
+	}
+	for _, name := range names {
+		key := joinKey(wv.path, name)
+		doc, _, err := mem.Get(ctx, key, zarr.ByteRange{})
+		if err != nil {
 			return nil, err
 		}
-		if !w.stage.forget(ctx, mem, wv.path) {
-			return nil, taken
-		}
+		wv.docs = append(wv.docs, document{key, doc})
+	}
+	// It can be the array itself, from an append that was interrupted.
+	if taken != nil && !w.stage.forget(wv.docs) {
+		return nil, taken
 	}
 	return wv, nil
+}
+
+// createArray stores a new variable's array as prepareVariable has made it.
+// zarr.CreateArray would look for the groups above it, for a node at its
+// path and for what it has just stored, a dozen requests for each array. It
+// is still used for the first array in a group that was there before, since
+// it creates the groups above that are missing, and for stores that cannot
+// list their keys, since it clears the path.
+func (w *writer) createArray(ctx context.Context, wv *writeVar) (*zarr.Array, error) {
+	var arr *zarr.Array
+	var err error
+	if _, lists := w.store.(zarr.ListableStore); lists && w.above {
+		if !w.created() {
+			// Another program can have created it since checkFree looked.
+			if _, ok, err := w.store.Get(ctx, wv.docs[len(wv.docs)-1].key, zarr.ByteRange{}); err != nil {
+				return nil, err
+			} else if ok {
+				return nil, fmt.Errorf("%w: %q", zarr.ErrExists, wv.path)
+			}
+		}
+		for _, d := range wv.docs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := w.store.Set(ctx, d.key, d.doc); err != nil {
+				return nil, err
+			}
+		}
+		arr, err = zarr.NewArrayFromMetadata(wv.meta, zarr.StoreChunks(w.store, wv.path, wv.meta.ChunkKeyEncoding), wv.opts)
+	} else if arr, err = zarr.CreateArray(ctx, w.store, wv.path, wv.spec, &zarr.CreateOptions{Overwrite: w.mode == "w", Options: *wv.opts}); err == nil {
+		w.above = true
+		err = w.writeAttrs(ctx, wv.path, wv.attrs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range wv.docs {
+		w.stored[d.key] = d.doc
+	}
+	return arr, nil
 }
 
 // setVariable creates (or resizes) a variable's array and writes its
@@ -852,10 +916,7 @@ func (w *writer) setVariable(ctx context.Context, wv *writeVar) error {
 	switch {
 	case arr == nil:
 		var err error
-		if arr, err = zarr.CreateArray(ctx, w.store, wv.path, wv.spec, &zarr.CreateOptions{Overwrite: w.mode == "w", Options: *wv.opts}); err != nil {
-			return err
-		}
-		if err := w.writeAttrs(ctx, wv.path, wv.attrs); err != nil {
+		if arr, err = w.createArray(ctx, wv); err != nil {
 			return err
 		}
 	case wv.resize != nil:

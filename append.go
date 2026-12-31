@@ -131,23 +131,18 @@ func (s *stage) listed(names []string, err error, name func(key string) (string,
 	return slices.Compact(names), nil
 }
 
-// forget makes the node at path free to create if its documents are those
-// that want has for it. publish then finds nothing to change in them.
-func (s *stage) forget(ctx context.Context, want *zarr.MemoryStore, path string) bool {
-	keys, err := want.List(ctx, path+"/")
-	if err != nil {
-		return false
-	}
-	keys = slices.DeleteFunc(keys, func(key string) bool { return !isDocument(key) })
-	for _, key := range keys {
-		if doc, ok, err := want.Get(ctx, key, zarr.ByteRange{}); err != nil || !ok || !bytes.Equal(doc, s.old[key]) {
+// forget makes the node that docs describe free to create, if the store has
+// it with these very documents. publish then finds nothing to change in them.
+func (s *stage) forget(docs []document) bool {
+	for _, d := range docs {
+		if !bytes.Equal(s.old[d.key], d.doc) {
 			return false
 		}
 	}
-	for _, key := range keys {
-		s.gone[key] = true
+	for _, d := range docs {
+		s.gone[d.key] = true
 	}
-	return len(keys) > 0
+	return true
 }
 
 // publish stores the documents kept back for the group at path. If the
