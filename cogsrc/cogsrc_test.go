@@ -545,6 +545,25 @@ func TestFillValue(t *testing.T) {
 	}
 }
 
+// An empty GDAL_NODATA tag is no nodata value. rasterio 1.5.2 (GDAL 3.12.2)
+// reads the same values from these files, and None from the empty ones.
+func TestNoDataTag(t *testing.T) {
+	ctx := context.Background()
+	for text, want := range map[string]string{"\x00": "<nil>", "": "<nil>", "\x00\x00\x00\x00\x00\x00": "<nil>", " \x00": "0", "none\x00": "0", "0\x00": "0", "1000\x00": "1000"} {
+		st := zarr.NewMemoryStore()
+		if err := st.Set(ctx, "a.tif", scaledTIFF(1, map[uint16]any{geotiff.TagGDALNoData: text})); err != nil {
+			t.Fatal(err)
+		}
+		ds, err := Open(ctx, st, "a.tif", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(ds.Variable(DataName).Encoding["_FillValue"]); got != want {
+			t.Errorf("GDAL_NODATA %q: _FillValue %s, want %s", text, got, want)
+		}
+	}
+}
+
 // emptyTIFF is a TIFF that says it holds one strip of w × h uint8 pixels.
 // It ends after its only directory.
 func emptyTIFF(w, h int) []byte {

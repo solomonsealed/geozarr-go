@@ -34,7 +34,7 @@ func dataAttrs(img *geotiff.Image, dt zarr.DataType) (map[string]any, error) {
 	for _, k := range []string{"_FillValue", "missing_value", "fill_value", "nodata", "nodatavals", "is_tiled", "res", "scale_factor", "add_offset", "scales", "offsets"} {
 		delete(attrs, k)
 	}
-	if text, ok := img.NoDataText(); ok {
+	if text, _ := img.NoDataText(); text != "" { // old GDALs empty the tag to remove the value
 		v, _ := img.NoData()
 		if fill, ok := fillValue(text, v, dt); ok {
 			attrs["_FillValue"] = fill
