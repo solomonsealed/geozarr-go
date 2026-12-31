@@ -58,7 +58,9 @@ var (
 //   - The CRS is the CF grid mapping's (the coordinate grid_mapping names,
 //     "spatial_ref" by default: its spatial_ref or crs_wkt attribute, or
 //     its grid mapping parameters); otherwise proj:wkt2, proj:code or
-//     proj:projjson; otherwise a "crs" attribute.
+//     proj:projjson; otherwise a "crs" attribute. If none of them gives one,
+//     and the grid mapping has parameters that Go cannot read, that is an
+//     error, where rioxarray finds no CRS.
 //   - The stored transform is the grid mapping's GeoTransform; otherwise
 //     spatial:transform; otherwise a "transform" attribute.
 //
@@ -192,6 +194,14 @@ func (ds *Dataset) grid(ctx context.Context, v *Variable, parents []map[string]a
 	}
 	if g.crs == nil && g.crsErr == nil {
 		g.crs, g.crsErr = src.crs, src.crsErr
+	}
+	if gm == nil {
+		gm = last
+	}
+	if g.crs == nil && g.crsErr == nil && gm != nil {
+		if name, _ := gm.Attributes["grid_mapping_name"].(string); name != "" {
+			_, g.crsErr = CRSFromCF(gm.Attributes) // why gridCRS found none in it
+		}
 	}
 	// The coordinates come first, but one value does not give a cell size.
 	if !g.coords || g.Width == 1 || g.Height == 1 {

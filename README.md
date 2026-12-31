@@ -418,7 +418,8 @@ are its parts.
 
 - spatial dimensions by name, by CF attributes or by `spatial:dimensions`;
 - the CRS from a CF grid mapping, from `proj:wkt2`, `proj:code` or
-  `proj:projjson`, or from a `crs` attribute;
+  `proj:projjson`, or from a `crs` attribute, and an error if there is only
+  a grid mapping that Go cannot read;
 - the transform from `GeoTransform`, `spatial:transform` or coordinates.
 
 GeoZarr's rules apply on top: arrays inherit their group's proj and spatial
