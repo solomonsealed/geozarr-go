@@ -495,18 +495,26 @@ func typedScalar(x any, dt dtype) (scalar, error) {
 	return out, nil
 }
 
+// unsignedFillInteger checks the value before any cast to the stored type.
+func unsignedFillInteger(x any) (*big.Int, error) {
+	s, err := goScalar(x)
+	if err != nil {
+		return nil, err
+	}
+	if s.i == nil && s.dt.kind == 'f' {
+		return fillInteger(s.f)
+	}
+	return s.bigInt(), nil
+}
+
 // encodeUnsignedFill is _encode_unsigned_fill_value.
 func encodeUnsignedFill(x any, dt dtype) (scalar, error) {
-	s, err := goScalar(x)
+	n, err := unsignedFillInteger(x)
 	if err != nil {
 		return scalar{}, err
 	}
-	n := s.bigInt()
-	if s.i == nil && s.dt.kind == 'f' {
-		n, err = fillInteger(s.f)
-		if err != nil {
-			return scalar{}, err
-		}
+	if dt.size == 0 {
+		return scalar{}, fmt.Errorf("%w: cannot encode an _Unsigned fill value for %s without an explicit dtype", errUnsupported, dt)
 	}
 	lo, hi := intRange(dt)
 	if n.Cmp(lo) >= 0 && n.Cmp(hi) <= 0 {
@@ -575,18 +583,22 @@ func (v *encVar) encodeMask() error {
 		}
 	}
 	if mv != nil {
-		// Check an unsigned missing_value even when _FillValue supplies
-		// the value to store for both.
-		if hasUnsigned {
+		if a, ok := v.attrs.Get("_FillValue"); ok {
+			// Check missing_value but store the attribute. Empty dates
+			// have no integer width to cast to.
+			if hasUnsigned {
+				if _, err := unsignedFillInteger(mv); err != nil {
+					return err
+				}
+			}
+			v.enc["missing_value"] = a
+		} else if hasUnsigned {
 			s, err := encodeUnsignedFill(mv, dt)
 			if err != nil {
 				return err
 			}
 			v.enc["missing_value"] = s
-		}
-		if a, ok := v.attrs.Get("_FillValue"); ok {
-			v.enc["missing_value"] = a
-		} else if !hasUnsigned && !packed {
+		} else if !packed {
 			s, err := typedScalar(mv, dt)
 			if err != nil {
 				return err
