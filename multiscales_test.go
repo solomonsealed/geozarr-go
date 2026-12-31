@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -211,6 +212,12 @@ func TestMultiscalesUnusableScales(t *testing.T) {
 			{Asset: "0", Spatial: cells(10)},
 			{Asset: "1", DerivedFrom: "zz", Scale: []float64{2, 2}},
 		}, []float64{10, 0}, 30, "0"},
+		{"asset listed twice", []Level{ // the first counts
+			{Asset: "2", DerivedFrom: "1", Scale: []float64{2, 2}},
+			{Asset: "1", DerivedFrom: "0", Scale: []float64{3, 3}},
+			{Asset: "1", Spatial: cells(50)},
+			{Asset: "0", Spatial: cells(10)},
+		}, []float64{60, 30, 50, 10}, 45, "1"},
 		{"chain in reverse order", []Level{
 			{Asset: "3", DerivedFrom: "2", Scale: []float64{2, 2}},
 			{Asset: "2", DerivedFrom: "1", Scale: []float64{2, 2}},
@@ -242,6 +249,23 @@ func TestMultiscalesUnusableScales(t *testing.T) {
 	}
 	if l, err := levelFor(t, m, 20); err != nil || l.Asset != "0" {
 		t.Errorf("LevelFor(20) = %v, %v", l, err)
+	}
+}
+
+// Each level derives from the next in the list, so that going through the list
+// again until there is no new size takes the cube of its length.
+func TestLevelForManyLevels(t *testing.T) {
+	const n = 5000
+	m := &Multiscales{Layout: make([]Level, n)}
+	for i := range n - 1 {
+		m.Layout[i] = Level{Asset: strconv.Itoa(i), DerivedFrom: strconv.Itoa(i + 1), Scale: []float64{1, 1}}
+	}
+	m.Layout[0].Scale = []float64{2, 2}
+	m.Layout[n-1] = Level{Asset: strconv.Itoa(n - 1), Spatial: &Spatial{Transform: []float64{10, 0, 0, 0, -10, 0}}}
+	for res, want := range map[float64]string{15: "1", 25: "0"} {
+		if l, err := levelFor(t, m, res); err != nil || l.Asset != want {
+			t.Errorf("LevelFor(%g) = %v, %v; want %s", res, l, err, want)
+		}
 	}
 }
 

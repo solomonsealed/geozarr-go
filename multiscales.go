@@ -213,22 +213,26 @@ func (m *Multiscales) cellSizes() []float64 {
 			}
 		}
 	}
-	// Compose scales along derived_from chains, as far as they reach a
-	// level of known size. Each pass learns at least one more size, or is
-	// the last.
-	for changed := true; changed; {
-		changed = false
-		for i, l := range m.Layout {
-			if sizes[i] != 0 || l.DerivedFrom == "" || len(l.Scale) == 0 {
-				continue
-			}
-			j := slices.IndexFunc(m.Layout, func(o Level) bool { return o.Asset == l.DerivedFrom })
-			if j < 0 || sizes[j] == 0 {
-				continue
-			}
-			if s := sizes[j] * math.Abs(l.Scale[len(l.Scale)-1]); usableSize(s) {
+	// Compose scales along derived_from chains, from the levels of known size
+	// to those derived from them. This visits each level once: a layout can
+	// list thousands, in any order, and in a cycle.
+	index := m.index()
+	derived := make([][]int, len(m.Layout)) // the levels derived from each
+	var known []int
+	for i, l := range m.Layout {
+		if sizes[i] != 0 {
+			known = append(known, i)
+		} else if j, ok := index[l.DerivedFrom]; ok && l.DerivedFrom != "" && len(l.Scale) > 0 {
+			derived[j] = append(derived[j], i)
+		}
+	}
+	for n := 0; n < len(known); n++ {
+		j := known[n]
+		for _, i := range derived[j] {
+			f := m.Layout[i].Scale
+			if s := sizes[j] * math.Abs(f[len(f)-1]); usableSize(s) {
 				sizes[i] = s
-				changed = true
+				known = append(known, i)
 			}
 		}
 	}
