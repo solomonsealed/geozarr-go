@@ -208,6 +208,24 @@ them, and each place is commented in the tests:
   reference date, which `datetime64[ns]` cannot hold. Go writes the same
   store, and cannot read it back either. The write tests count such
   datasets as "known xarray issues" when they reopen them.
+- **Go refuses times that an existing variable cannot hold.** Appends,
+  regions and mode `a` encode times for the units and data type the
+  variable has. Where whole numbers of these units cannot give the times,
+  xarray counts in finer units, with a warning, but the variable keeps its
+  `units`, so an hour appended to days reads back as a day. Numbers out of
+  the data type's range wrap around, and NaT in an integer type other than
+  int64 becomes the reference date unless there is a `_FillValue`. Times
+  for a variable without units lose theirs. Go refuses all of these. In
+  `TestWriteAppend` it refuses 15 appends and regions, which count as
+  "known xarray issues" once the numbers xarray stored are seen to read
+  back as other times. `TestTimesIntoExistingVariable` in
+  `write_times_test.go` covers the rest.
+- **Go counts times for an existing variable without a `calendar` in the
+  standard one**, as readers do. xarray counts in the calendar of the
+  values. After a reference date before 1582-10-15 these differ for
+  `datetime64` too: in `hours since 0001-01-01`, an appended 2000-01-05
+  reads back as 2000-01-03. The generated variables have a calendar, so
+  none reaches this; `TestTimesIntoExistingVariable` covers it.
 - **Go keeps consolidated metadata current.** When xarray writes a group
   of a store that already has consolidated metadata, it drops the summary
   in that Zarr v3 group's own zarr.json, as Go does. The other summaries

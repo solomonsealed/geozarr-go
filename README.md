@@ -486,6 +486,9 @@ Where `to_zarr` can leave a store that no longer reads back as it should,
   group replaced or half written);
 - it refuses a write that would leave a dimension with two lengths, such
   as an append that leaves out a variable with the appended dimension;
+- it refuses times that an existing variable cannot hold in its units and
+  data type, such as an hour in whole `days since` a date (`to_zarr` stores
+  the number of hours there, which reads as days);
 - it keeps consolidated metadata already in the store current, where
   `to_zarr` leaves what it does not consolidate (the summaries of the
   groups above the written one, and Zarr v2 `.zmetadata`) describing the

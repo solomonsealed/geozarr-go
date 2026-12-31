@@ -52,6 +52,13 @@ type WriteOptions struct {
 // zarr-python's defaults (zstd for Zarr v3, blosc for Zarr v2) unless it
 // gives others.
 //
+// An existing variable keeps its attributes and data type, and new values
+// are encoded for them. Unlike xarray, Write refuses times that they cannot
+// hold. A time coordinate that was created with a single step counts whole
+// days, for example, so a step one hour later is refused. To append hours,
+// create it with finer units ("hours since 1970-01-01") or a floating-point
+// dtype in its encoding.
+//
 // Write checks and encodes the whole dataset before it changes the store,
 // so a dataset it refuses leaves the store as it was. Unlike xarray, it
 // also refuses a write that would leave the group's arrays with different
@@ -278,7 +285,7 @@ func (w *writer) prepare(ctx context.Context) error {
 		}
 	}
 	for _, ev := range encoded {
-		if w.mode == "a-" && w.opts.AppendDim != "" && w.arrays[ev.name] && !slices.Contains(ev.dims, w.opts.AppendDim) {
+		if w.arrays[ev.name] && w.leavesAlone(ev.dims) {
 			continue
 		}
 		wv, err := w.prepareVariable(ctx, ev)
@@ -536,8 +543,15 @@ func subset(a, b []string) bool {
 	return true
 }
 
+// leavesAlone reports whether the write leaves an existing variable with
+// dimensions dims as it is: mode "a-" does, unless it appends to it.
+func (w *writer) leavesAlone(dims []string) bool {
+	return w.mode == "a-" && w.opts.AppendDim != "" && !slices.Contains(dims, w.opts.AppendDim)
+}
+
 // encodeExisting encodes values for an existing variable as xarray does:
-// with the encoding its stored attributes give.
+// with the encoding its stored attributes give. It refuses times that would
+// not read back with that encoding, which the variable keeps.
 func (w *writer) encodeExisting(v *VariableSpec) (*encVar, error) {
 	old := w.existing.Variables[v.Name]
 	c := *v
@@ -568,6 +582,9 @@ func (w *writer) encodeExisting(v *VariableSpec) (*encVar, error) {
 			return nil, fmt.Errorf("geozarr: variable %q already exists with different dimension sizes", v.Name)
 		}
 	}
+	// passthrough: an array of type datetime64 or timedelta64 has no units.
+	isTime := nt.kind == 'M' || nt.kind == 'm' || len(v.Data.Dates) > 0
+	ev.existing = isTime && !old.decoder.passthrough && !w.leavesAlone(v.Dims)
 	if err := ev.encodeCF(); err != nil {
 		return nil, err
 	}
