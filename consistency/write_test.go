@@ -51,6 +51,10 @@ func pyValue(v any) any {
 		return pyInt(x)
 	case int8, int16, int32, uint8, uint16, uint32, uint64:
 		return map[string]any{"__np__": []any{fmt.Sprintf("%T", x), num(fmt.Sprint(x))}}
+	case complex64:
+		return map[string]any{"__np__": []any{"complex64", []string{fmt.Sprint(real(x)), fmt.Sprint(imag(x))}}}
+	case complex128:
+		return map[string]any{"__np__": []any{"complex128", []string{fmt.Sprint(real(x)), fmt.Sprint(imag(x))}}}
 	case []any:
 		out := make([]any, len(x))
 		for i, e := range x {

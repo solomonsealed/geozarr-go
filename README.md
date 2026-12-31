@@ -294,6 +294,8 @@ fmt.Println(heights.Shape)
 - NCZarr's hidden attributes are dropped.
 - Dimension sizes that conflict, or arrays without dimension names, are
   refused as xarray refuses them.
+- A fill value that cannot be decoded is an error of reading its variable,
+  where xarray can refuse the whole dataset.
 
 Each variable's `Read` and `ReadRegion` decode values as
 `decode_cf_variable` does:

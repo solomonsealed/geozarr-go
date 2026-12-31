@@ -23,6 +23,7 @@ type Decoder struct {
 
 	passthrough bool // datetime-like data, which xarray leaves as is
 	unsupported error
+	badFill     error // why Open could not decode the _FillValue
 
 	unsigned  dtype // reinterpret the values as this type (kind 0: no)
 	masked    bool
@@ -52,11 +53,19 @@ type Decoder struct {
 // by Decode.
 func NewDecoder(name string, dt zarr.DataType, attrs map[string]any) (*Decoder, error) {
 	d := &Decoder{name: name, in: dtypeOf(dt), attrs: map[string]any{}, encoding: map[string]any{}}
+	var objects error // for a fill value of bytes
 	for k, v := range attrs {
 		if nd, ok := v.(*zarr.NDArray); ok {
+			if nd.Len() != 1 {
+				return nil, fmt.Errorf("geozarr: attribute %q: not a scalar", k)
+			}
 			s, ok, err := elementScalar(nd, 0, dtypeOf(nd.DataType))
-			if err != nil || !ok || nd.Len() != 1 {
-				return nil, fmt.Errorf("geozarr: attribute %q: not a scalar of a numeric or string type", k)
+			if err != nil {
+				return nil, fmt.Errorf("geozarr: attribute %q: %w", k, err)
+			}
+			if !ok {
+				objects = fmt.Errorf("%w: masking %s values gives Python objects", errUnsupported, d.in)
+				continue
 			}
 			d.attrs[k] = &npScalar{dt: dtypeOf(nd.DataType), v: s}
 			continue
@@ -67,8 +76,8 @@ func NewDecoder(name string, dt zarr.DataType, attrs map[string]any) (*Decoder, 
 		}
 		d.attrs[k] = n
 	}
-	if err := d.plan(); err != nil {
-		d.unsupported = err
+	if d.unsupported = d.plan(); d.unsupported == nil {
+		d.unsupported = objects
 	}
 	if _, ok := d.encoding["dtype"]; !ok && !d.passthrough {
 		d.encoding["dtype"] = d.in.String()
@@ -560,6 +569,9 @@ func (d *Data) Float64s() ([]float64, error) {
 // Decode decodes raw values, read from the variable's array.
 func (d *Decoder) Decode(raw *zarr.NDArray) (*Data, error) {
 	shape := raw.Shape
+	if d.badFill != nil {
+		return nil, fmt.Errorf("decoding %q: %w", d.name, d.badFill)
+	}
 	if d.passthrough || (d.out == d.in && d.unsupported == nil && !d.masked && !d.scaled && !d.decodeTime && !d.decodeDelta && !d.boolean && d.unsigned.kind == 0) {
 		return &Data{Values: raw, Shape: shape}, nil
 	}

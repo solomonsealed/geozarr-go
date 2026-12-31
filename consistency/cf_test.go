@@ -84,12 +84,16 @@ func sameData(got *geozarr.Data, want wireArray) error {
 		return fmt.Errorf("%d bytes, Python %d", len(g), len(raw))
 	}
 	size := got.Values.DataType.Size
+	isFloat := got.Values.DataType.Kind == zarr.KindFloat
+	if got.Values.DataType.Kind == zarr.KindComplex {
+		size, isFloat = size/2, true // its real and imaginary parts
+	}
 	for i := 0; i < len(raw); i += max(size, 1) {
 		a, b := g[i:i+size], raw[i:i+size]
 		if string(a) == string(b) {
 			continue
 		}
-		if got.Values.DataType.Kind == zarr.KindFloat && isNaNBits(a) && isNaNBits(b) {
+		if isFloat && isNaNBits(a) && isNaNBits(b) {
 			continue
 		}
 		return fmt.Errorf("element %d: Go %s, Python %s", i/size, elementString(got.Values.DataType, a), elementString(got.Values.DataType, b))
