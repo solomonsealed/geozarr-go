@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 	"sort"
 	"strings"
@@ -337,7 +338,8 @@ func decodeFillValue(v any, dt zarr.DataType) (any, error) {
 			if math.IsNaN(f) || math.IsInf(f, 0) {
 				return nil, fmt.Errorf("failed to decode _FillValue %v", v)
 			}
-			return normalize(castInt64(math.Trunc(f)))
+			n, _ := new(big.Float).SetFloat64(f).Int(nil)
+			return exactInt(n), nil
 		case v == true:
 			return int64(1), nil
 		case v == false:

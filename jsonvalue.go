@@ -149,6 +149,10 @@ func exactNumber(n json.Number) any {
 	return f
 }
 
+// exactInt returns an integer in the same form, which JSON holds as a
+// number.
+func exactInt(n *big.Int) any { return exactNumber(json.Number(n.String())) }
+
 // isInt reports whether v is a Python int (not a bool).
 func isInt(v any) bool {
 	switch x := v.(type) {
