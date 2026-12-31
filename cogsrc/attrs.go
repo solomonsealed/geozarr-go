@@ -26,8 +26,10 @@ func dataAttrs(img *geotiff.Image, dt zarr.DataType) (map[string]any, error) {
 		}
 	}
 	// What rasterio says otherwise (FILL_VALUE_NAMES and
-	// UNWANTED_RIO_ATTRS).
-	for _, k := range []string{"_FillValue", "missing_value", "fill_value", "nodata", "nodatavals", "is_tiled", "res"} {
+	// UNWANTED_RIO_ATTRS), and the scales and offsets, which are the bands'
+	// below. Items of these names are not: GDAL's netCDF driver adds them to
+	// a packed variable's band, and they stay when its values are unscaled.
+	for _, k := range []string{"_FillValue", "missing_value", "fill_value", "nodata", "nodatavals", "is_tiled", "res", "scale_factor", "add_offset", "scales", "offsets"} {
 		delete(attrs, k)
 	}
 	if text, ok := img.NoDataText(); ok {

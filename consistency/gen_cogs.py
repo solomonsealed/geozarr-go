@@ -25,6 +25,10 @@ Each is small and covers a layout or a part of the mapping to a dataset:
 - lcc.tif: int64 with nodata on a user-defined Lambert conformal conic CRS
   on the GRS 1980 ellipsoid.
 - plain.tif: uint8 with neither a CRS nor a transform.
+- packed.tif and unpacked.tif: a packed netCDF variable as gdal_translate
+  converts it without and with -unscale: int16 with a scale and an offset,
+  and their float32 values with neither. Both bands have the variable's
+  attributes scale_factor and add_offset as metadata items.
 """
 
 import os
@@ -136,6 +140,13 @@ def main():
 
     # plain.tif
     write("plain.tif", np.arange(48, dtype="uint8").reshape(1, 6, 8), driver="GTiff")
+
+    # packed.tif, unpacked.tif
+    packed = np.arange(-1000, -976, dtype="int16").reshape(1, 4, 6)
+    t2m = dict(crs=CRS.from_epsg(4326), transform=Affine(0.25, 0, 10, 0, -0.25, 50),
+               band_tags={"scale_factor": "0.01", "add_offset": "285"}, driver="GTiff")
+    write("packed.tif", packed, scales=(0.01,), offsets=(285,), **t2m)
+    write("unpacked.tif", (packed * 0.01 + 285).astype("float32"), **t2m)
 
 
 if __name__ == "__main__":

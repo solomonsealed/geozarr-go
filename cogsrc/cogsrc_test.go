@@ -332,6 +332,33 @@ func TestProjString(t *testing.T) {
 	}
 }
 
+// A band's metadata items scale_factor and add_offset are not its scale and
+// offset. packed.tif has the items and the scale, unpacked.tif only the
+// items, and GDAL and rasterio read the same temperatures from both.
+func TestScaleItems(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"packed.tif", "unpacked.tif"} {
+		ds, err := Open(ctx, zarr.NewLocalStoreReadOnly("testdata"), name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := ds.Variable(DataName).Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.Float64s()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, x := range got {
+			if want := 275 + float64(i)/100; math.Abs(x-want) > 1e-4 {
+				t.Errorf("%s: pixel %d reads as %v, want %v (encoding %v)", name, i, x, want, ds.Variable(DataName).Encoding)
+				break
+			}
+		}
+	}
+}
+
 func TestParseTag(t *testing.T) {
 	for _, c := range []struct {
 		key, value, wantKey string
