@@ -150,7 +150,14 @@ func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
 // open is Open for a writer that appends along the dimension growing. The
 // arrays may disagree on its length, of which Dims then has the smallest.
 func open(ctx context.Context, src Source, path, growing string) (*Dataset, error) {
-	g, err := src.Group(ctx, path)
+	var g *GroupInfo
+	var arrays map[string]*zarr.Array // those that src has opened to list them
+	var err error
+	if s, ok := src.(*storeSource); ok {
+		g, arrays, err = s.members(ctx, path)
+	} else {
+		g, err = src.Group(ctx, path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -173,9 +180,11 @@ func open(ctx context.Context, src Source, path, growing string) (*Dataset, erro
 	}
 	raws := map[string]*raw{}
 	for _, name := range g.Arrays {
-		arr, err := src.OpenArray(ctx, joinPath(path, name))
-		if err != nil {
-			return nil, err
+		arr := arrays[name]
+		if arr == nil {
+			if arr, err = src.OpenArray(ctx, joinPath(path, name)); err != nil {
+				return nil, err
+			}
 		}
 		dims, attrs, err := dimsAndAttributes(arr)
 		if err != nil {

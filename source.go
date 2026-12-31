@@ -60,27 +60,36 @@ func (s *storeSource) group(ctx context.Context, p string) (*zarr.Group, error) 
 }
 
 func (s *storeSource) Group(ctx context.Context, p string) (*GroupInfo, error) {
+	info, _, err := s.members(ctx, p)
+	return info, err
+}
+
+// members describes the group at p, and returns its arrays by name: listing
+// a group opens its members.
+func (s *storeSource) members(ctx context.Context, p string) (*GroupInfo, map[string]*zarr.Array, error) {
 	g, err := s.group(ctx, p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	members, err := g.Members(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	info := &GroupInfo{ZarrFormat: g.ZarrFormat(), Attributes: g.Attributes()}
+	arrays := map[string]*zarr.Array{}
 	for _, m := range members {
 		name := path.Base(m.Path())
-		switch m.(type) {
+		switch m := m.(type) {
 		case *zarr.Array:
 			info.Arrays = append(info.Arrays, name)
+			arrays[name] = m
 		case *zarr.Group:
 			info.Groups = append(info.Groups, name)
 		}
 	}
 	sort.Strings(info.Arrays)
 	sort.Strings(info.Groups)
-	return info, nil
+	return info, arrays, nil
 }
 
 func (s *storeSource) OpenArray(ctx context.Context, p string) (*zarr.Array, error) {
