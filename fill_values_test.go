@@ -146,3 +146,109 @@ func TestInfiniteFillValues(t *testing.T) {
 		}
 	}
 }
+
+// The work of Open grows in proportion to the fill values that an attribute
+// lists. Comparing each with those before it would take 16 times the
+// allocations for four times the values.
+func TestManyFillValues(t *testing.T) {
+	ctx := t.Context()
+	open := func(format int, key string, n int) float64 {
+		list := make([]int, n)
+		for i := range list {
+			list[i] = i
+		}
+		s := zarr.NewMemoryStore()
+		if _, err := zarr.CreateGroup(ctx, s, "", zarr.GroupSpec{ZarrFormat: format}, nil); err != nil {
+			t.Fatal(err)
+		}
+		spec := zarr.ArraySpec{ZarrFormat: format, Shape: []uint64{1}, Type: zarr.MustDataType("int32"), Attributes: map[string]any{key: list}}
+		if format == 3 {
+			spec.DimensionNames = []string{"x"}
+		} else {
+			spec.Attributes["_ARRAY_DIMENSIONS"] = []string{"x"}
+			spec.FillValue = json.RawMessage("null")
+		}
+		if _, err := zarr.CreateArray(ctx, s, "v", spec, nil); err != nil {
+			t.Fatal(err)
+		}
+		return testing.AllocsPerRun(1, func() {
+			if _, err := geo.Open(ctx, geo.StoreSource(s), ""); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		format int
+		key    string
+	}{{3, "missing_value"}, {2, "missing_value"}, {2, "_FillValue"}} {
+		few, many := open(tc.format, tc.key, 250), open(tc.format, tc.key, 1000)
+		if many > 6*few {
+			t.Errorf("v%d, %s: Open makes %.0f allocations for 250 values and %.0f for 1000", tc.format, tc.key, few, many)
+		}
+	}
+}
+
+// Every value of a list masks, whatever else the list holds: only equal
+// numbers count as one. xarray 2026.9.0 reads the same values.
+func TestFillValueLists(t *testing.T) {
+	const even = 1 << 53 // float64 rounds even+1 to it
+	nan, inf := math.NaN(), math.Inf(1)
+	for _, tc := range []struct {
+		name  string
+		data  any
+		attrs map[string]any
+		want  string
+	}{
+		{"integers beyond 2⁵³", []int64{even - 1, even, even + 1, even + 2},
+			map[string]any{"missing_value": []any{even, even + 1, even}, "units": "nanoseconds since 1970-01-01"}, "[9.007199254740991e+15 NaN NaN 9.007199254740994e+15]"},
+		{"integers beyond 2⁶⁴", []float64{1e20, 1, 0, 2},
+			map[string]any{"missing_value": []any{json.Number("100000000000000000000"), 1, 2, 1e20}}, "[NaN NaN 0 NaN]"},
+		{"several types", []int32{0, 1, 2, 3},
+			map[string]any{"missing_value": []any{true, 1.0, 2}, "_FillValue": 2}, "[0 NaN NaN 3]"},
+		{"zeros and NaN", []float32{0, float32(math.Copysign(0, -1)), float32(nan), 5, 1},
+			map[string]any{"missing_value": []any{math.Copysign(0, -1), nan, 0.0, 5.0}}, "[NaN NaN NaN NaN 1]"},
+		{"infinities", []float64{inf, -inf, 5},
+			map[string]any{"missing_value": []any{inf, inf, -inf}, "_FillValue": inf}, "[NaN NaN 5]"},
+		// _Unsigned replaces the _FillValue by the same bits as uint8.
+		{"unsigned", []int8{5, -1, -2, 3},
+			map[string]any{"_Unsigned": "true", "_FillValue": -1, "missing_value": []any{-1, 3}}, "[5 NaN 254 NaN]"},
+		{"unsigned, the same number", []int8{5, -1, -2, 3},
+			map[string]any{"_Unsigned": "true", "_FillValue": 5, "missing_value": []any{3, 5}}, "[NaN 255 254 NaN]"},
+		{"unsigned, a number of the list", []int8{5, -1, -2, 3},
+			map[string]any{"_Unsigned": "true", "_FillValue": -1, "missing_value": []any{255, 5}}, "[NaN NaN 254 3]"},
+	} {
+		var nd *zarr.NDArray
+		var err error
+		switch v := tc.data.(type) {
+		case []int64:
+			nd, err = zarr.FromSlice([]uint64{uint64(len(v))}, v)
+		case []int32:
+			nd, err = zarr.FromSlice([]uint64{uint64(len(v))}, v)
+		case []int8:
+			nd, err = zarr.FromSlice([]uint64{uint64(len(v))}, v)
+		case []float32:
+			nd, err = zarr.FromSlice([]uint64{uint64(len(v))}, v)
+		case []float64:
+			nd, err = zarr.FromSlice([]uint64{uint64(len(v))}, v)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec, err := geo.NewDecoder("v", nd.DataType, tc.attrs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := dec.Decode(nd)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		f, err := d.Float64s()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(f); got != tc.want {
+			t.Errorf("%s: read %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
