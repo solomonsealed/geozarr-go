@@ -41,6 +41,9 @@ type Dataset struct {
 	// properties the dataset's arrays also inherit (a multiscales level's
 	// layout entry and multiscales group), nearest first.
 	parentAttrs []map[string]any
+	// source locates the dataset if it is a level of a multiscales layout
+	// that only gives it relative to other levels.
+	source *levelSource
 }
 
 // A Variable is one array of a dataset.
