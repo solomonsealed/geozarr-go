@@ -121,7 +121,10 @@ falls on.
 
 `TestCOG` and `TestWriteV2Compressors` were recorded on Linux x86-64.
 The COG comparison uses coordinate tolerances. The compressor test uses
-fixed integer and exactly representable floating-point samples.
+fixed integer and exactly representable floating-point samples. The answers
+of `TestGrids` for grid mappings that are not coordinates were also recorded
+there: transforms and bounds are Python's own arithmetic, the same on every
+platform, and points are compared with a tolerance.
 
 ## What is covered
 
@@ -162,6 +165,15 @@ them, and each place is commented in the tests:
   revision (named `proj` and `spatial` since v0.1), and node-registered
   transforms that locate cell centres. The oracle applies these rules to the
   attributes, as Go does, before asking rioxarray (`effective_attrs`).
+- **Grid mappings that are not coordinates come last.** xarray stores a grid
+  mapping without naming it in a `coordinates` attribute. rioxarray finds it
+  only if xarray opened the store with `decode_coords="all"`, and then puts
+  its CRS and `GeoTransform` before everything else. Go needs no option, but
+  takes only what rioxarray does not find without it, and no `GeoTransform`
+  that the coordinates contradict: xarray does not update it when it slices,
+  coarsens or reverses a dataset, and rioxarray's `resolution()` is then the
+  old one. The oracle adds the grid mapping to the coordinates by the same
+  rule (`with_grid_mapping`).
 - **rioxarray's `clip_box` ends by writing the CRS and CF metadata to the
   clipped array**. This fails for arrays without a CRS (`MissingCRS`) or
   without coordinates (`KeyError`), whatever the window. The oracle skips

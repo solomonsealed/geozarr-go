@@ -422,6 +422,13 @@ GeoZarr's rules apply on top: arrays inherit their group's proj and spatial
 properties, every revision's declarations count, and node-registered
 transforms locate cell centres.
 
+xarray does not store a grid mapping as a coordinate, and rioxarray finds it
+only if xarray opens the store with `decode_coords="all"`. `Grid` needs no
+option. It takes the CRS and the transform from such a grid mapping if it
+finds them nowhere else, and leaves out a `GeoTransform` that the coordinates
+contradict: xarray does not update it when it slices, coarsens or reverses a
+dataset.
+
 `Resolution`, `Bounds` and `Transform` follow rioxarray, and like it fail
 with `ErrCoordinateDimensions` when the X or Y coordinate has two
 dimensions. `ClipBox` selects the window `clip_box` selects, including

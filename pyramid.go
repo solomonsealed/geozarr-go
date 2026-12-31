@@ -649,6 +649,12 @@ func (ds *DatasetSpec) grid() *Grid {
 			g.y0, g.y1, g.coordErr = cy.ends()
 		}
 	}
+	// As in Dataset.grid, a grid mapping that is not a coordinate comes last.
+	if gm, err := ds.gridMappingName(); err == nil {
+		if v := ds.gridMapping(gm); v != nil && !v.Coord {
+			g.addGeoTransform(v.Attrs.Map())
+		}
+	}
 	return g
 }
 
@@ -676,7 +682,7 @@ func (ds *DatasetSpec) rescaleTransform(t Affine) error {
 	if err != nil {
 		return err
 	}
-	if v := ds.Variable(gm); v != nil && v.Coord {
+	if v := ds.gridMapping(gm); v != nil {
 		if _, ok := v.Attrs.Get("GeoTransform"); ok {
 			if err := ds.WriteTransform(t, nil); err != nil {
 				return err
@@ -705,8 +711,8 @@ func (ds *DatasetSpec) projAttrs() Attrs {
 	if err != nil {
 		return nil
 	}
-	v := ds.Variable(gm)
-	if v == nil || !v.Coord {
+	v := ds.gridMapping(gm)
+	if v == nil {
 		return nil
 	}
 	wkt, ok := v.Attrs.Get("crs_wkt")
