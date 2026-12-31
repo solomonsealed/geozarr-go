@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -86,6 +87,40 @@ func TestCoarsenUntrimmed(t *testing.T) {
 						t.Errorf("untrimmed: %v %v %v; trimmed: %v %v %v", got.Shape, got.DataType, got.Data, want.Shape, want.DataType, want.Data)
 					}
 				})
+			}
+		}
+	}
+}
+
+// Coarsening a variable allocates its values and a few rows, and not several
+// times the size of the variable, in any order of the dimensions.
+func TestCoarsenMemory(t *testing.T) {
+	windows := map[string]int{"y": 2, "x": 2}
+	for _, c := range []struct {
+		dims  []string
+		shape []uint64
+	}{
+		{[]string{"y", "x"}, []uint64{512, 512}},
+		{[]string{"y", "x"}, []uint64{513, 513}}, // with cells left over
+		{[]string{"band", "y", "x"}, []uint64{3, 256, 256}},
+		{[]string{"y", "x", "band"}, []uint64{256, 256, 3}},
+		{[]string{"y", "x", "band"}, []uint64{512, 256, 1}},
+	} {
+		for _, dt := range []string{"uint8", "int16", "float32", "float64"} {
+			v := &VariableSpec{Name: "v", Dims: c.dims, Data: &Data{Values: &zarr.NDArray{Shape: c.shape, DataType: zarr.MustDataType(dt)}}}
+			v.Data.Values.Data = make([]byte, v.Data.Values.Len()*v.Data.Values.DataType.Size)
+			for _, method := range []string{"average", "nearest"} {
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				level, err := v.coarsen(windows, method)
+				runtime.ReadMemStats(&after)
+				if err != nil {
+					t.Fatal(err)
+				}
+				allocated, values := int(after.TotalAlloc-before.TotalAlloc), len(level.Data.Values.Data)
+				if allocated > values+100_000 {
+					t.Errorf("%s of %s %v: allocated %d bytes for %d bytes of values", method, dt, c.shape, allocated, values)
+				}
 			}
 		}
 	}
