@@ -458,8 +458,8 @@ scales composed along `derived_from`.
 [geotiff-go](https://github.com/solomonsealed/geotiff-go) reading the file:
 
 - the pixels as `band_data`, `(band, y, x)` or `(y, x)` for one band, in
-  chunks that are the file's tiles, so a read fetches only the tiles it
-  touches;
+  chunks that are the file's tiles or strips, so a read fetches only those
+  it touches, and small strips together;
 - nodata, scale and offset as `_FillValue`, `scale_factor` and
   `add_offset`, which `Read` applies as xarray does; GDAL's metadata items,
   band descriptions and units as rioxarray's attributes;
