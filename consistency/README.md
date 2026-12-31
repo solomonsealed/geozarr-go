@@ -180,6 +180,13 @@ them, and each place is commented in the tests:
   coarsens or reverses a dataset, and rioxarray's `resolution()` is then the
   old one. The oracle adds the grid mapping to the coordinates by the same
   rule (`with_grid_mapping`).
+- **Go says why it cannot read a grid mapping.** If pyproj cannot read one,
+  because a parameter is missing for example, rioxarray finds no CRS. Go
+  returns the reason from `Grid.CRS`, and from `ClipBox` for a box in another
+  CRS, unless something else gives the CRS. It also cannot read some that
+  pyproj reads, such as `azimuthal_equidistant`, and "no CRS" would be wrong
+  for them. The generated grid mappings can all be read;
+  `TestUnreadableGridMapping` in `grid_mapping_test.go` covers the others.
 - **rioxarray's `clip_box` ends by writing the CRS and CF metadata to the
   clipped array**. This fails for arrays without a CRS (`MissingCRS`) or
   without coordinates (`KeyError`), whatever the window. The oracle skips
