@@ -144,6 +144,12 @@ func (ds *Dataset) Source() Source { return ds.src }
 // _FillValue, while for Zarr v3 only a _FillValue attribute does. A fill
 // value that cannot be decoded is an error of reading its variable only.
 func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
+	return open(ctx, src, path, "")
+}
+
+// open is Open for a writer that appends along the dimension growing. The
+// arrays may disagree on its length, of which Dims then has the smallest.
+func open(ctx context.Context, src Source, path, growing string) (*Dataset, error) {
 	g, err := src.Group(ctx, path)
 	if err != nil {
 		return nil, err
@@ -178,7 +184,10 @@ func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
 		for i, d := range dims {
 			size := arr.Shape()[i]
 			if s, ok := ds.Dims[d]; ok && s != size {
-				return nil, fmt.Errorf("geozarr: found conflicting lengths for dimension %s (%d != %d)", d, size, s)
+				if growing == "" || d != growing {
+					return nil, fmt.Errorf("geozarr: found conflicting lengths for dimension %s (%d != %d)", d, size, s)
+				}
+				size = min(size, s)
 			}
 			ds.Dims[d] = size
 		}

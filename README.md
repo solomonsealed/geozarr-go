@@ -502,6 +502,11 @@ Where `to_zarr` can leave a store that no longer reads back as it should,
   group replaced or half written);
 - it refuses a write that would leave a dimension with two lengths, such
   as an append that leaves out a variable with the appended dimension;
+- it stores the values of an append before the metadata with the new
+  length, so readers find the old length meanwhile, and an append that
+  fails can be repeated (`to_zarr` lengthens one array after another, each
+  before its values, and a dataset with arrays of different lengths does
+  not open);
 - it refuses times that an existing variable cannot hold in its units and
   data type, such as an hour in whole `days since` a date (`to_zarr` stores
   the number of hours there, which reads as days);

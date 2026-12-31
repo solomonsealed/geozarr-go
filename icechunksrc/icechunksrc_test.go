@@ -276,3 +276,82 @@ func TestWriteOverwrites(t *testing.T) {
 		}
 	}
 }
+
+// failStore fails every Set of a key under prefix.
+type failStore struct {
+	*icezarr.Store
+	prefix string
+}
+
+func (s failStore) Set(ctx context.Context, key string, value []byte) error {
+	if strings.HasPrefix(key, s.prefix) {
+		return errors.New("injected failure")
+	}
+	return s.Store.Set(ctx, key, value)
+}
+
+// A session refuses chunks outside an array, so in appends to it the arrays
+// grow before their values are stored. An append that failed for want of a
+// chunk can be repeated in the same session.
+func TestAppend(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"time", "a", "b"}
+	steps := func(start, n int) *geozarr.DatasetSpec {
+		v := make([]float64, n)
+		for i := range v {
+			v[i] = float64(start + i)
+		}
+		nd, _ := zarr.FromSlice([]uint64{uint64(n)}, v)
+		ds := &geozarr.DatasetSpec{}
+		for _, name := range names {
+			ds.Variables = append(ds.Variables, &geozarr.VariableSpec{Name: name, Dims: []string{"time"}, Data: &geozarr.Data{Values: nd}, Encoding: map[string]any{"chunks": []int{4}}})
+		}
+		return ds
+	}
+	no := false
+	for i, write := range []func(*icechunk.Session) error{
+		func(s *icechunk.Session) error { return Write(ctx, s, "", steps(0, 6), nil) },
+		func(s *icechunk.Session) error {
+			return Write(ctx, s, "", steps(6, 5), &geozarr.WriteOptions{AppendDim: "time"})
+		},
+		func(s *icechunk.Session) error {
+			opts := &geozarr.WriteOptions{AppendDim: "time", Consolidated: &no}
+			if err := geozarr.Write(ctx, failStore{icezarr.NewStore(s), "a/c/"}, "", steps(11, 3), opts); err == nil || !strings.Contains(err.Error(), `variable "a"`) {
+				t.Errorf("got %v, want the injected failure on variable \"a\"", err)
+			}
+			return geozarr.Write(ctx, icezarr.NewStore(s), "", steps(11, 3), opts)
+		},
+	} {
+		w, err := repo.WritableSession(ctx, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := write(w); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+		if _, err := w.Commit(ctx, "write", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, err := Open(ctx, s, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		d, err := ds.Variable(name).Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f, _ := d.Float64s(); !slices.Equal(f, []float64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}) {
+			t.Errorf("%s = %v", name, f)
+		}
+	}
+}

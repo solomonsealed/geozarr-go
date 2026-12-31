@@ -249,6 +249,15 @@ them, and each place is commented in the tests:
   new variable longer or shorter than its dimension. xarray writes these,
   and then neither xarray nor Go opens the dataset. The generated writes
   keep every dimension's length, so none reaches this.
+- **Go stores the values of an append before it lengthens the arrays.**
+  xarray lengthens each array before it writes its values. Until the last
+  variable, and after a failure, the arrays can have different lengths, and
+  neither xarray nor Go opens the dataset then without its consolidated
+  metadata, which xarray drops from a Zarr v3 group before it writes the
+  first variable. Go stores the values of all variables beyond the old
+  length, and then the metadata. In the end the stores are the same, which
+  is what `TestWriteAppend` compares; `append_test.go` covers what readers
+  find before, and after a failure.
 - **Go opens a dataset whose fill values it cannot decode.** xarray refuses
   the whole dataset for one Zarr v3 `_FillValue` that it does not expect,
   such as the number `-9999.0` for floats, which it stores as base64, or any

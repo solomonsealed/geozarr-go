@@ -262,8 +262,13 @@ func (o *overlay) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte
 	if !ok {
 		return o.ListableStore.Get(ctx, key, r)
 	}
+	return byteRange(b, r), true, nil
+}
+
+// byteRange returns the bytes of b in r.
+func byteRange(b []byte, r zarr.ByteRange) []byte {
 	if r.IsFull() {
-		return b, true, nil
+		return b
 	}
 	start := r.Offset
 	if start < 0 {
@@ -274,7 +279,7 @@ func (o *overlay) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte
 	if r.Length > 0 {
 		end = min(start+r.Length, end)
 	}
-	return b[start:end], true, nil
+	return b[start:end]
 }
 
 func (o *overlay) Set(_ context.Context, key string, value []byte) error {
