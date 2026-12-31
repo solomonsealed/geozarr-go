@@ -2,9 +2,40 @@ package geozarr
 
 import (
 	"math"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// The first WriteCRS of a process decodes the metadata of its code, and not
+// that of the hundreds of others. Other tests may have used some, so this one
+// runs again in a process of its own.
+func TestFirstCRSMetadata(t *testing.T) {
+	const alone = "GEOZARR_TEST_FIRST_CRS"
+	if os.Getenv(alone) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestFirstCRSMetadata$")
+		cmd.Env = append(os.Environ(), alone+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%v: %s", err, out)
+		}
+		return
+	}
+	c, err := CRSFromCode("EPSG:32633")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := (&DatasetSpec{}).WriteCRS(c, nil); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.Mallocs - before.Mallocs; n > 2000 {
+		t.Errorf("%d allocations to write one CRS", n)
+	}
+}
 
 // Every built-in code's datum, from its code and from the WKT WriteCRS
 // stores for it, is the one pyproj gives the grid mapping of that WKT

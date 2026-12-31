@@ -25,29 +25,43 @@ type crsMeta struct {
 	Attrs [][]any `json:"attrs"`
 }
 
-var crsMetaOnce = sync.OnceValues(func() (map[string]crsMeta, error) {
+// crsMetaDoc is the document, decompressed: an object with an entry for each
+// code.
+var crsMetaDoc = sync.OnceValues(func() ([]byte, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(crsMetaGz))
 	if err != nil {
 		return nil, err
 	}
-	b, err := io.ReadAll(zr)
-	if err != nil {
-		return nil, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.UseNumber() // keep Python's float spellings
-	var m map[string]crsMeta
-	return m, dec.Decode(&m)
+	return io.ReadAll(zr)
 })
+
+var crsMetas sync.Map // the entries decoded so far, crsMeta by code
 
 // metaOf returns the WKT and grid mapping attributes of a built-in code.
 func metaOf(code string) (crsMeta, bool) {
-	m, err := crsMetaOnce()
+	code = strings.ToUpper(code)
+	if m, ok := crsMetas.Load(code); ok {
+		return m.(crsMeta), true
+	}
+	doc, err := crsMetaDoc()
 	if err != nil {
 		return crsMeta{}, false
 	}
-	e, ok := m[strings.ToUpper(code)]
-	return e, ok
+	// Few programs need more than one of the hundreds of entries, so only
+	// this one is decoded. A text in the document cannot contain its key,
+	// because the quotes would be escaped there.
+	_, entry, ok := bytes.Cut(doc, []byte(`"`+code+`":`))
+	if !ok {
+		return crsMeta{}, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(entry))
+	dec.UseNumber() // keep Python's float spellings
+	var m crsMeta
+	if err := dec.Decode(&m); err != nil {
+		return crsMeta{}, false
+	}
+	crsMetas.Store(code, m)
+	return m, true
 }
 
 // gridMappingAttrs returns e's attributes as Attrs.
