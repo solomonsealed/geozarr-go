@@ -267,6 +267,10 @@ func parseOrderedStrict(raw []byte) (any, error) {
 	return v, nil
 }
 
+// indexedKeys is how many members an object has when the parser starts to
+// keep an index of them.
+const indexedKeys = 16
+
 func parseOrderedValue(dec *json.Decoder) (any, error) {
 	tok, err := dec.Token()
 	if err != nil {
@@ -276,6 +280,10 @@ func parseOrderedValue(dec *json.Decoder) (any, error) {
 		switch d {
 		case '{':
 			obj := Attrs{}
+			// Where each key is, once the object has so many that looking
+			// through its members for every new one would add up: the
+			// consolidated metadata of a large hierarchy has a key a node.
+			var at map[string]int
 			for dec.More() {
 				kt, err := dec.Token()
 				if err != nil {
@@ -286,7 +294,20 @@ func parseOrderedValue(dec *json.Decoder) (any, error) {
 				if err != nil {
 					return nil, err
 				}
-				obj.Set(k, v)
+				if at == nil && len(obj) == indexedKeys {
+					at = make(map[string]int, 2*indexedKeys)
+					for i, a := range obj {
+						at[a.Key] = i
+					}
+				}
+				if at == nil {
+					obj.Set(k, v)
+				} else if i, ok := at[k]; ok {
+					obj[i].Value = v
+				} else {
+					at[k] = len(obj)
+					obj = append(obj, Attr{k, v})
+				}
 			}
 			_, err := dec.Token()
 			return obj, err
