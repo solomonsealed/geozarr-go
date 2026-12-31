@@ -35,6 +35,8 @@ type Dataset struct {
 	Coords, DataVars []string
 
 	src Source
+	// group is the group in the store, nil for a source that has no store.
+	group *zarr.Group
 	// indexes holds the indexes read, or being read, by dimension.
 	indexMu sync.Mutex
 	indexes map[string]*indexLoad
@@ -150,18 +152,16 @@ func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
 // open is Open for a writer that appends along the dimension growing. The
 // arrays may disagree on its length, of which Dims then has the smallest.
 func open(ctx context.Context, src Source, path, growing string) (*Dataset, error) {
-	var g *GroupInfo
-	var arrays map[string]*zarr.Array // those that src has opened to list them
-	var err error
-	if s, ok := src.(*storeSource); ok {
-		g, arrays, err = s.members(ctx, path)
-	} else {
-		g, err = src.Group(ctx, path)
-	}
+	g, err := listGroup(ctx, src, path)
 	if err != nil {
 		return nil, err
 	}
-	ds := &Dataset{Path: path, ZarrFormat: g.ZarrFormat, Attributes: map[string]any{}, Dims: map[string]uint64{}, Variables: map[string]*Variable{}, src: src}
+	return openListed(ctx, src, path, growing, g)
+}
+
+// openListed is open for a group that src has listed.
+func openListed(ctx context.Context, src Source, path, growing string, g *listing) (*Dataset, error) {
+	ds := &Dataset{group: g.group, Path: path, ZarrFormat: g.ZarrFormat, Attributes: map[string]any{}, Dims: map[string]uint64{}, Variables: map[string]*Variable{}, src: src}
 	attrs, err := normalizeObject(g.Attributes)
 	if err != nil {
 		return nil, err
@@ -180,7 +180,7 @@ func open(ctx context.Context, src Source, path, growing string) (*Dataset, erro
 	}
 	raws := map[string]*raw{}
 	for _, name := range g.Arrays {
-		arr := arrays[name]
+		arr := g.arrays[name]
 		if arr == nil {
 			if arr, err = src.OpenArray(ctx, joinPath(path, name)); err != nil {
 				return nil, err

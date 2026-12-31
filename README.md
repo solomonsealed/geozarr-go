@@ -448,7 +448,9 @@ The level's arrays inherit the georeferencing the layout gives it: the
 multiscales group's CRS and dimensions, and the level's `spatial:transform`.
 If the layout has no `spatial:transform` for the level, but only a `scale`
 and the level it is `derived_from`, as GDAL writes overviews, the arrays take
-the dimensions, CRS and scaled transform they lack from that level.
+the dimensions, CRS and scaled transform they lack from that level. A level
+that the group's consolidated metadata lists opens without a request, as it
+was when its source opened the group.
 
 `Multiscales.LevelFor` picks the coarsest level whose cells are no larger
 than a resolution. Cell sizes come from each level's transform, or from

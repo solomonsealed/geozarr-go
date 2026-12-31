@@ -31,7 +31,9 @@ type GroupInfo struct {
 }
 
 // StoreSource reads a hierarchy from a zarr-go store. Groups with
-// consolidated metadata are read from it.
+// consolidated metadata are read from it. The source keeps the attributes and
+// the consolidated metadata of the groups it has opened: to see what is
+// changed in them later, use a new source.
 func StoreSource(store zarr.Store) Source {
 	return &storeSource{store: store, groups: map[string]*zarr.Group{}}
 }
@@ -60,36 +62,61 @@ func (s *storeSource) group(ctx context.Context, p string) (*zarr.Group, error) 
 }
 
 func (s *storeSource) Group(ctx context.Context, p string) (*GroupInfo, error) {
-	info, _, err := s.members(ctx, p)
-	return info, err
+	l, err := s.list(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return l.GroupInfo, nil
 }
 
-// members describes the group at p, and returns its arrays by name: listing
-// a group opens its members.
-func (s *storeSource) members(ctx context.Context, p string) (*GroupInfo, map[string]*zarr.Array, error) {
+// A listing is what a source tells about a group. A storeSource opens the
+// arrays of a group to list them, so it has them too, by name.
+type listing struct {
+	*GroupInfo
+	group  *zarr.Group
+	arrays map[string]*zarr.Array
+}
+
+// listGroup lists the group of src at p.
+func listGroup(ctx context.Context, src Source, p string) (*listing, error) {
+	if s, ok := src.(*storeSource); ok {
+		return s.list(ctx, p)
+	}
+	info, err := src.Group(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return &listing{GroupInfo: info}, nil
+}
+
+func (s *storeSource) list(ctx context.Context, p string) (*listing, error) {
 	g, err := s.group(ctx, p)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	return list(ctx, g)
+}
+
+// list lists the members of g.
+func list(ctx context.Context, g *zarr.Group) (*listing, error) {
 	members, err := g.Members(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	info := &GroupInfo{ZarrFormat: g.ZarrFormat(), Attributes: g.Attributes()}
-	arrays := map[string]*zarr.Array{}
+	l := &listing{&GroupInfo{ZarrFormat: g.ZarrFormat(), Attributes: g.Attributes()}, g, map[string]*zarr.Array{}}
 	for _, m := range members {
 		name := path.Base(m.Path())
 		switch m := m.(type) {
 		case *zarr.Array:
-			info.Arrays = append(info.Arrays, name)
-			arrays[name] = m
+			l.Arrays = append(l.Arrays, name)
+			l.arrays[name] = m
 		case *zarr.Group:
-			info.Groups = append(info.Groups, name)
+			l.Groups = append(l.Groups, name)
 		}
 	}
-	sort.Strings(info.Arrays)
-	sort.Strings(info.Groups)
-	return info, arrays, nil
+	sort.Strings(l.Arrays)
+	sort.Strings(l.Groups)
+	return l, nil
 }
 
 func (s *storeSource) OpenArray(ctx context.Context, p string) (*zarr.Array, error) {
