@@ -317,6 +317,14 @@ them, and each place is commented in the tests:
   fit each other. Go computes with the code's own CRS, as PROJ does, and
   stores pyproj's WKT2 of it. `TestWriteGeoreferencing` leaves these codes
   out; `TestStoredCRSPlace` in `crs_meta_test.go` covers them.
+- **Go gives the pixels of a GeoTIFF no CRS if only ground control points
+  locate them.** rioxarray gives them the CRS of the points, with the
+  identity transform, and the points in an attribute that Go does not read.
+  `rio.clip_box` then takes longitudes for pixel numbers. rasterio and GDAL
+  keep that CRS apart from the image's, which has none. Go also has `x` and
+  `y` of such a file, the positions of the pixels, which rioxarray leaves
+  out. No file of `TestCOG` has such points; `TestControlPoints` in
+  `cogsrc_test.go` covers them.
 - **Go refuses a chunks encoding other than ints.** xarray turns
   `encoding["chunks"]` into a tuple and ignores it if its length is not the
   variable's number of dimensions, as Go does for a list of ints. It

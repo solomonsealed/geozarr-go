@@ -47,7 +47,9 @@
 // whose scales or offsets differ (the attributes scales and offsets list
 // them), drops the band dimension of a one-band image, and gives a rotated
 // transform no coordinates (rioxarray computes 2-D xc and yc). Internal
-// masks, GCPs and RPCs are not read.
+// masks, RPCs and ground control points are not read. An image that only
+// such points locate has no CRS, as in GDAL: the file's is that of the
+// points, and rioxarray gives it to the pixels.
 package cogsrc
 
 import (
