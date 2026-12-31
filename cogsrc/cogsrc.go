@@ -13,8 +13,10 @@
 //     chunks are the file's tiles (or strips), so a read fetches only the
 //     tiles it touches. Nodata is its _FillValue, and GDAL's SCALE and
 //     OFFSET items its scale_factor and add_offset, so Variable.Read masks
-//     and scales values as xarray does. GDAL's metadata items (the
-//     dataset's and the first band's), band descriptions and units are
+//     and scales values as xarray does. For one band with a vertical CRS,
+//     GDAL stores the two in the Z values of ModelPixelScale and
+//     ModelTiepoint, and they are read from there. GDAL's metadata items
+//     (the dataset's and the first band's), band descriptions and units are
 //     attributes, as rioxarray reads them.
 //   - x and y, the coordinates of the pixel centres, for a transform
 //     without rotation, computed when they are read; band, the band

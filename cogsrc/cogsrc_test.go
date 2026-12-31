@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand"
 	"reflect"
@@ -357,6 +358,124 @@ func TestScaleItems(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// scaledTIFF is a TIFF of two int16 pixels, 1000 and 1010, in each band, in
+// EPSG:32633, with more tags: []uint16, []float64 or a string.
+func scaledTIFF(bands int, tags map[uint16]any) []byte {
+	le := binary.LittleEndian
+	each := func(v uint16) []uint16 { return slices.Repeat([]uint16{v}, bands) }
+	all := map[uint16]any{256: []uint16{2}, 257: []uint16{1}, 258: each(16), 259: []uint16{1}, 262: []uint16{1}, 273: []uint16{8},
+		277: []uint16{uint16(bands)}, 278: []uint16{1}, 279: []uint16{uint16(4 * bands)}, 339: each(2)}
+	if bands > 1 {
+		all[338] = each(0)[1:]
+	}
+	maps.Copy(all, tags)
+	b := []byte("II*\x00\x00\x00\x00\x00")
+	for _, v := range []uint16{1000, 1010} {
+		b, _ = binary.Append(b, le, each(v))
+	}
+	le.PutUint32(b[4:], uint32(len(b)))
+	end := len(b) + 2 + 12*len(all) + 4
+	b = le.AppendUint16(b, uint16(len(all)))
+	var values []byte // of the tags that take more than 4 bytes
+	for _, id := range slices.Sorted(maps.Keys(all)) {
+		var kind, n int
+		switch v := all[id].(type) {
+		case []uint16:
+			kind, n = 3, len(v)
+		case []float64:
+			kind, n = 12, len(v)
+		case string:
+			kind, n, all[id] = 2, len(v), []byte(v)
+		}
+		b = le.AppendUint32(le.AppendUint16(le.AppendUint16(b, id), uint16(kind)), uint32(n))
+		data, _ := binary.Append(nil, le, all[id])
+		if len(data) > 4 {
+			b = le.AppendUint32(b, uint32(end+len(values)))
+			values = append(values, data...)
+			values = append(values, make([]byte, len(values)%2)...)
+		} else {
+			b = append(b, append(data, make([]byte, 4-len(data))...)...)
+		}
+	}
+	return append(le.AppendUint32(b, 0), values...)
+}
+
+// For one band with a vertical CRS, GDAL stores the scale and the offset in
+// the Z values of the location tags. What GDAL 3.13.4 reads from each of these
+// files is wanted, but where a case says otherwise.
+func TestVerticalScale(t *testing.T) {
+	const items = `<GDALMetadata><Item name="OFFSET" sample="0" role="offset">9</Item><Item name="SCALE" sample="0" role="scale">0.3</Item>` +
+		`<Item name="OFFSET" sample="1" role="offset">9</Item><Item name="SCALE" sample="1" role="scale">0.3</Item></GDALMetadata>` + "\x00"
+	compound := []uint16{1, 1, 1, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32633, 4096, 0, 1, 5709}
+	horizontal := append([]uint16{1, 1, 1, 3}, compound[4:16]...)
+	version1 := append([]uint16{1, 1, 0}, compound[3:]...)
+	datum := append([]uint16{1, 1, 1, 5}, append(slices.Clone(compound[4:16]), 4098, 0, 1, 5109, 4099, 0, 1, 9001)...)
+	z := func(scale float64) []float64 { return []float64{10, 10, scale} }
+	at := func(k, z float64) []float64 { return []float64{0, 0, k, 500000, 5000000, z} }
+	for _, c := range []struct {
+		name          string
+		bands         int
+		keys          []uint16
+		pixel, tie    []float64
+		items         string
+		scale, offset any // nil: none, and the values stay integers
+	}{
+		{"as GDAL writes it", 1, compound, z(0.1), at(0, 5), "", 0.1, 5.0},
+		{"offset only", 1, compound, z(1), at(0, 5), "", 1.0, 5.0},
+		{"scale only", 1, compound, z(0.1), at(0, 0), "", 0.1, 0.0},
+		{"neither", 1, compound, z(1), at(0, 0), "", nil, nil},
+		{"raster value 2 at the tiepoint", 1, compound, z(0.1), at(2, 5), "", 0.1, 4.8},
+		{"vertical datum and unit", 1, datum, z(0.1), at(0, 5), "", 0.1, 5.0},
+		{"tags and items", 1, compound, z(0.1), at(0, 5), items, 0.1, 5.0},
+		{"items", 1, compound, z(0), at(0, 0), items, 0.3, 9.0},
+		{"two bands", 2, compound, z(0.1), at(0, 5), items, 0.3, 9.0},
+		{"no vertical CRS", 1, horizontal, z(0.1), at(0, 5), "", nil, nil},
+		{"GeoTIFF 1.0", 1, version1, z(0.1), at(0, 5), "", nil, nil},
+		// GDAL reads a scale of 0 and not a number, which leave no value.
+		{"scale of 0", 1, compound, z(0), at(0, 5), "", nil, nil},
+		{"not a number", 1, compound, z(math.NaN()), at(0, 5), "", nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			tags := map[uint16]any{geotiff.TagGeoKeyDirectory: c.keys, geotiff.TagModelPixelScale: c.pixel, geotiff.TagModelTiepoint: c.tie}
+			if c.items != "" {
+				tags[geotiff.TagGDALMetadata] = c.items
+			}
+			st := zarr.NewMemoryStore()
+			if err := st.Set(ctx, "a.tif", scaledTIFF(c.bands, tags)); err != nil {
+				t.Fatal(err)
+			}
+			ds, err := Open(ctx, st, "a.tif", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := ds.Variable(DataName)
+			scale, offset := v.Encoding["scale_factor"], v.Encoding["add_offset"]
+			if fmt.Sprint(scale, offset) != fmt.Sprint(c.scale, c.offset) {
+				t.Errorf("scale %v and offset %v, want %v and %v", scale, offset, c.scale, c.offset)
+			}
+			want, dtype := []float64{1000, 1010}, "int16"
+			if c.scale != nil {
+				dtype = "float64"
+				for i := range want {
+					want[i] = want[i]*c.scale.(float64) + c.offset.(float64)
+				}
+			}
+			d, err := v.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.Float64s()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.DataType() != dtype || math.Abs(got[0]-want[0]) > 1e-9 || math.Abs(got[1]-want[1]) > 1e-9 {
+				t.Errorf("%s values %v, want %s %v", v.DataType(), got[:2], dtype, want)
+			}
+		})
 	}
 }
 
