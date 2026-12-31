@@ -207,7 +207,11 @@ func (p *Pyramid) Write(ctx context.Context, store zarr.WritableStore, path stri
 		if i < len(p.Levels)-1 {
 			lo.Consolidated = &no
 		}
-		if levels[i], err = prepareWrite(ctx, store, joinKey(path, strconv.Itoa(i)), lvl, &lo); err != nil {
+		if levels[i], err = newWriter(store, joinKey(path, strconv.Itoa(i)), lvl, &lo); err == nil {
+			levels[i].empty = gw.empty
+			err = levels[i].prepare(ctx)
+		}
+		if err != nil {
 			return fmt.Errorf("%w (pyramid level %d)", err, i)
 		}
 	}

@@ -2,12 +2,15 @@ package geozarr_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	geo "github.com/solomonsealed/geozarr-go"
 	zarr "github.com/solomonsealed/zarr-go"
@@ -24,7 +27,7 @@ func ints(t *testing.T, name, dim string, values ...int32) *geo.VariableSpec {
 }
 
 // snapshot returns every key of a store with its bytes.
-func snapshot(t *testing.T, s *zarr.MemoryStore) map[string]string {
+func snapshot(t *testing.T, s zarr.ListableStore) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 	keys, err := s.List(ctx, "")
@@ -93,6 +96,14 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 		v.Attrs, v.Encoding = attrs, enc
 		return v
 	}
+	now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	latin1 := &geo.VariableSpec{Name: "names", Dims: []string{"y"}, Data: &geo.Data{Values: &zarr.NDArray{
+		Shape: []uint64{1}, DataType: zarr.MustDataType("string"), Strings: []string{"Z\xfcrich"}}}}
+	filter := func(name, config string) map[string]any {
+		return map[string]any{"filters": []zarr.CodecSpec{{Name: name, Configuration: json.RawMessage(config)}}}
+	}
+	sharded := filter("numcodecs.delta", `{"dtype": "<i4", "astype": "|i1"}`)
+	sharded["chunks"], sharded["shards"] = []int{1}, []int{2}
 	for _, format := range []int{2, 3} {
 		cases := []struct {
 			name string
@@ -144,6 +155,31 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 				"mismatched dtypes for variable s between Zarr store on disk and dataset to append: store has dtype int32 but dataset to append has dtype StringDType()"},
 			{"fixed-width strings into an existing string variable", ds(fixedStrs(t, "names", "y", "p")), geo.WriteOptions{Mode: "a"},
 				"mismatched dtypes for variable names between Zarr store on disk and dataset to append: store has dtype StringDType() but dataset to append has dtype <U1"},
+			{"group attribute JSON cannot hold", &geo.DatasetSpec{Attrs: geo.NewAttrs("created", now), Variables: []*geo.VariableSpec{ints(t, "x", "x", 1, 2)}},
+				geo.WriteOptions{Mode: "w"}, `cannot write time.Time as JSON (attribute "created")`},
+			{"attribute JSON cannot hold", ds(ints(t, "x", "x", 1, 2), with(ints(t, "data", "x", 3, 4), geo.NewAttrs("valid", []any{1, now}), nil)),
+				geo.WriteOptions{Mode: "w"}, `cannot write time.Time as JSON (attribute "valid") (variable "data")`},
+			{"attribute JSON cannot hold, mode a", ds(ints(t, "s", "y", 50), with(ints(t, "b", "x", 3, 4), geo.NewAttrs("valid", now), nil)),
+				geo.WriteOptions{Mode: "a"}, `cannot write time.Time as JSON (attribute "valid") (variable "b")`},
+			{"attribute from the encoding JSON cannot hold", ds(with(ints(t, "data", "x", 3, 4), nil, map[string]any{"bounds": now})),
+				geo.WriteOptions{Mode: "w"}, `cannot write time.Time as JSON (attribute "bounds") (variable "data")`},
+			{"attribute that is an empty number", ds(with(ints(t, "data", "x", 3, 4), geo.NewAttrs("valid", json.Number("")), nil)),
+				geo.WriteOptions{Mode: "w"}, `cannot write json.Number "" as JSON (attribute "valid") (variable "data")`},
+			{"fewer dates than their shape", ds(&geo.VariableSpec{Name: "t", Dims: []string{"t"}, Data: &geo.Data{Shape: []uint64{2}, Dates: []geo.Date{{Year: 2024, Month: 1, Day: 1, Calendar: "noleap"}}}}),
+				geo.WriteOptions{Mode: "w"}, `do not match their shape [2] (variable "t")`},
+			{"fewer strings than their shape", ds(&geo.VariableSpec{Name: "names", Dims: []string{"y"}, Data: &geo.Data{Values: &zarr.NDArray{Shape: []uint64{2}, DataType: zarr.MustDataType("string"), Strings: []string{"a"}}}}),
+				geo.WriteOptions{Mode: "w"}, `do not match their shape [2] (variable "names")`},
+			{"string that is not UTF-8", ds(ints(t, "s", "y", 5), latin1), geo.WriteOptions{Mode: "w"}, `is not valid UTF-8 (variable "names")`},
+			{"string that is not UTF-8, append", ds(ints(t, "s", "y", 6), latin1), geo.WriteOptions{AppendDim: "y"}, `is not valid UTF-8 (variable "names")`},
+			{"codec option the type does not allow", ds(ints(t, "x", "x", 1, 2), with(floats(t, "f", []string{"x"}, 2), nil, filter("numcodecs.bitround", `{"keepbits": 60}`))),
+				geo.WriteOptions{Mode: "w"}, `bitround keepbits 60 too large for float64 (variable "f")`},
+			{"value the codec refuses", ds(ints(t, "x", "x", 1, 2), with(ints(t, "data", "x", 1000, 1001), nil, filter("numcodecs.delta", `{"dtype": "<i4", "astype": "|i1"}`))),
+				geo.WriteOptions{Mode: "w"}, `first number 1000 does not fit astype int8 (variable "data")`},
+			{"chunks that do not fit in memory", ds(ints(t, "x", "x", 1, 2), with(ints(t, "data", "x", 3, 4), nil, map[string]any{"chunks": []uint64{1 << 50}})),
+				geo.WriteOptions{Mode: "w"}, `(variable "data")`},
+			{"value a codec of the shards refuses", ds(ints(t, "x", "x", 1, 2), with(ints(t, "data", "x", 1000, 1001), nil, sharded)), geo.WriteOptions{Mode: "w"}, `(variable "data")`},
+			{"name of a metadata document", ds(ints(t, "x", "x", 1, 2), ints(t, map[int]string{2: ".zattrs", 3: "zarr.json"}[format], "x", 3, 4)),
+				geo.WriteOptions{Mode: "w"}, `is the name of a metadata document`},
 		}
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("v%d/%s", format, tc.name), func(t *testing.T) {
@@ -174,6 +210,268 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An array another tool wrote can refuse what Write encodes for it. Write
+// finds that before it lengthens the variables it writes first.
+func TestRejectedWritesToOtherArrays(t *testing.T) {
+	ctx := t.Context()
+	array := func(dt zarr.DataType, v any) *zarr.NDArray {
+		a, err := zarr.FromValues([]uint64{uint64(reflect.ValueOf(v).Len())}, dt, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	seconds, delta := zarr.Datetime64("s", 1), zarr.Timedelta64("s", 1)
+	int8s, int64s, float32s := zarr.MustDataType("int8"), zarr.MustDataType("int64"), zarr.MustDataType("float32")
+	narrow := []zarr.CodecSpec{{Name: "numcodecs.delta", Configuration: json.RawMessage(`{"dtype": "<i8", "astype": "<i4"}`)}}
+	asBool := map[string]any{"dtype": "bool"}
+	appendX := geo.WriteOptions{AppendDim: "x"}
+	for _, tc := range []struct {
+		name   string
+		stored *zarr.NDArray
+		spec   zarr.ArraySpec
+		write  *zarr.NDArray
+		opts   geo.WriteOptions
+		err    string
+		want   any // the values stored in the end, if the write is accepted
+	}{
+		{"datetimes into native datetime64", array(seconds, []int64{0, 60}), zarr.ArraySpec{}, array(seconds, []int64{120}), appendX,
+			`the array holds datetime64[s], and the values are written as int64 (variable "other")`, nil},
+		{"no datetimes into native datetime64", array(seconds, []int64{0, 60}), zarr.ArraySpec{}, array(seconds, []int64{}), appendX, "", []int64{0, 60}},
+		{"timedeltas into native timedelta64, region", array(delta, []int64{0, 60}), zarr.ArraySpec{}, array(delta, []int64{120}), geo.WriteOptions{Region: map[string][2]int{"x": {1, 2}}},
+			`the array holds timedelta64[s], and the values are written as int64 (variable "other")`, nil},
+		{"booleans into int8", array(int8s, []int8{1, 0}), zarr.ArraySpec{Attributes: asBool}, array(zarr.MustDataType("bool"), []bool{true}), appendX, "", []int8{1, 0, 1}},
+		{"booleans into float32", array(float32s, []float32{1, 0}), zarr.ArraySpec{Attributes: asBool}, array(zarr.MustDataType("bool"), []bool{true}), appendX, "", []float32{1, 0, 1}},
+		{"a number after those of a chunk whose codec refuses the fill value", array(int64s, []int64{5, 6}), zarr.ArraySpec{ChunkShape: []uint64{4}, FillValue: int64(1 << 40), Filters: narrow}, array(int64s, []int64{7}), appendX,
+			"", []int64{5, 6, 7}},
+		{"a number the codec refuses", array(int8s, []int8{1, 2}), zarr.ArraySpec{Filters: []zarr.CodecSpec{zarr.ScaleOffset(0, 2)}}, array(int8s, []int8{100}), appendX,
+			`outside the range of int8 [-128, 127] (variable "other")`, nil},
+	} {
+		for _, format := range []int{2, 3} {
+			t.Run(fmt.Sprintf("v%d/%s", format, tc.name), func(t *testing.T) {
+				s, no := zarr.NewMemoryStore(), false
+				if err := geo.Write(ctx, s, "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "data", "x", 7, 8)}}, &geo.WriteOptions{ZarrFormat: format, Consolidated: &no}); err != nil {
+					t.Fatal(err)
+				}
+				spec := tc.spec
+				spec.ZarrFormat, spec.Shape, spec.Type = format, tc.stored.Shape, tc.stored.DataType
+				if format == 2 {
+					spec.Attributes = maps.Clone(spec.Attributes)
+					if spec.Attributes == nil {
+						spec.Attributes = map[string]any{}
+					}
+					spec.Attributes["_ARRAY_DIMENSIONS"] = []string{"x"}
+				} else {
+					spec.DimensionNames = []string{"x"}
+				}
+				a, err := zarr.CreateArray(ctx, s, "other", spec, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := a.Write(ctx, []uint64{0}, tc.stored); err != nil {
+					t.Fatal(err)
+				}
+				before := snapshot(t, s)
+				first := ints(t, "data", "x", make([]int32, tc.write.Len())...)
+				err = geo.Write(ctx, s, "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{first, {Name: "other", Dims: []string{"x"}, Data: &geo.Data{Values: tc.write}}}}, &tc.opts)
+				if tc.err != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.err) {
+						t.Errorf("got error %v, want one with %q", err, tc.err)
+					}
+					if after := snapshot(t, s); !maps.Equal(before, after) {
+						t.Errorf("store changed: %v", changedKeys(before, after))
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if a, err = zarr.OpenArray(ctx, s, "other", nil); err != nil {
+					t.Fatal(err)
+				}
+				got, err := a.ReadAll(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v, _ := got.Values(); !reflect.DeepEqual(v, tc.want) {
+					t.Errorf("stored %v, want %v", v, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// Metadata can say what the write cannot rely on: that an array's chunks
+// share keys, so that zarr-go only reads it, or, consolidated before the
+// array shrank, a length it no longer has.
+func TestRejectedWritesOfMisleadingMetadata(t *testing.T) {
+	ctx := t.Context()
+	original := &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "data", "x", 7, 8), floats(t, "other", []string{"x", "y"}, 2, 3)}}
+	for _, tc := range []struct {
+		name  string
+		spoil func(s *zarr.MemoryStore) error
+		opts  geo.WriteOptions
+		err   string
+	}{
+		{"chunks that share keys", func(s *zarr.MemoryStore) error {
+			return s.Set(ctx, "other/zarr.json", []byte(`{"zarr_format": 3, "node_type": "array", "shape": [2, 3], "data_type": "float64", "dimension_names": ["x", "y"], "fill_value": 0,
+				"chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2, 3]}}, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+				"chunk_key_encoding": {"name": "template", "configuration": {"template": "{0}{1}"}}}`))
+		}, geo.WriteOptions{AppendDim: "x"}, `some chunks the same key`},
+		{"an array shorter than consolidated metadata says", func(s *zarr.MemoryStore) error {
+			if _, err := zarr.ConsolidateMetadata(ctx, s, ""); err != nil {
+				return err
+			}
+			a, err := zarr.OpenArray(ctx, s, "other", nil)
+			if err != nil {
+				return err
+			}
+			return a.Resize(ctx, []uint64{1, 3})
+		}, geo.WriteOptions{Region: map[string][2]int{"x": {1, 2}}}, `do not fit the array's shape [1 3] (variable "other")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, no := zarr.NewMemoryStore(), false
+			if err := geo.Write(ctx, s, "", original, &geo.WriteOptions{Consolidated: &no}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.spoil(s); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot(t, s)
+			err := geo.Write(ctx, s, "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "data", "x", 9), floats(t, "other", []string{"x", "y"}, 1, 3)}}, &tc.opts)
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("got error %v, want one with %q", err, tc.err)
+			}
+			if after := snapshot(t, s); !maps.Equal(before, after) {
+				t.Errorf("store changed: %v", changedKeys(before, after))
+			}
+		})
+	}
+}
+
+// An array can be where a new group and its variables go, without a group
+// above it. A write that does not clear the path is refused before it
+// creates the group.
+func TestRejectedWritesOverNodes(t *testing.T) {
+	ctx := t.Context()
+	ds := &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "x", "x", 1, 2), ints(t, "data", "x", 3, 4)}}
+	write := func(s zarr.WritableStore, opts *geo.WriteOptions) error { return geo.Write(ctx, s, "g", ds, opts) }
+	writePyramid := func(s zarr.WritableStore, opts *geo.WriteOptions) error { return pyramid(t).Write(ctx, s, "g", opts) }
+	for _, format := range []int{2, 3} {
+		for _, tc := range []struct {
+			name, node string
+			unlistable bool
+			mode       string
+			write      func(zarr.WritableStore, *geo.WriteOptions) error
+			err        string // "" if the write is accepted
+		}{
+			{"mode w-", "g/data", false, "w-", write, `node exists: "g/data" (variable "data")`},
+			{"mode w-, unlistable store", "g/data", true, "w-", write, `node exists: "g/data" (variable "data")`},
+			{"mode w-, another node", "g/other", false, "w-", write, ""},
+			{"mode a", "g/data", false, "a", write, `node exists: "g/data" (variable "data")`},
+			{"mode w", "g/data", false, "w", write, ""},
+			{"mode w, unlistable store", "g/data", true, "w", write, `node exists: "g/data", and the store cannot list the keys below it to delete them (variable "data")`},
+			{"level of a pyramid", "g/1", false, "w-", writePyramid, `node exists: "g/1" (pyramid level 1)`},
+			{"variable of a pyramid", "g/1/band", false, "w-", writePyramid, `node exists: "g/1/band" (variable "band") (pyramid level 1)`},
+			{"pyramid in mode w", "g/1/band", false, "w", writePyramid, ""},
+		} {
+			t.Run(fmt.Sprintf("v%d/%s", format, tc.name), func(t *testing.T) {
+				s, no := zarr.NewMemoryStore(), false
+				if _, err := zarr.CreateArray(ctx, s, tc.node, zarr.ArraySpec{ZarrFormat: format, Shape: []uint64{2}, DataType: "int32"}, nil); err != nil {
+					t.Fatal(err)
+				}
+				for _, group := range []string{"g", "g/1"} {
+					for _, doc := range []string{"zarr.json", ".zgroup", ".zattrs"} {
+						if tc.node != group {
+							s.Delete(ctx, group+"/"+doc)
+						}
+					}
+				}
+				var store zarr.WritableStore = s
+				if tc.unlistable {
+					store = unlistable{s}
+				}
+				before := snapshot(t, s)
+				err := tc.write(store, &geo.WriteOptions{Mode: tc.mode, ZarrFormat: format, Consolidated: &no})
+				if tc.err == "" {
+					if err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				if err == nil || !strings.HasSuffix(err.Error(), tc.err) {
+					t.Errorf("got error %v, want one that ends with %q", err, tc.err)
+				}
+				if after := snapshot(t, s); !maps.Equal(before, after) {
+					t.Errorf("store changed: %v", changedKeys(before, after))
+				}
+			})
+		}
+	}
+}
+
+// A store on disk has no key for some names. Overwriting a dataset with
+// one that has such a variable leaves the old one.
+func TestRejectedNamesPreserveStore(t *testing.T) {
+	ctx := t.Context()
+	for _, name := range []string{`a\b`, strings.Repeat("n", 300), "a\x00b", ".zarr-go-tmp-1"} {
+		s := zarr.NewLocalStore(t.TempDir())
+		if err := geo.Write(ctx, s, "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "data", "x", 7, 8)}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshot(t, s)
+		err := geo.Write(ctx, s, "", &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, name, "x", 1, 2)}}, &geo.WriteOptions{Mode: "w"})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", name)) {
+			t.Errorf("%.20q: got error %v, want one with the name", name, err)
+		}
+		if after := snapshot(t, s); !maps.Equal(before, after) {
+			t.Errorf("%.20q: store changed: %v", name, changedKeys(before, after))
+		}
+	}
+}
+
+// Consolidating the store's metadata comes after the dataset. A store that
+// cannot be consolidated is refused before it. Only a node elsewhere in the
+// store that zarr-go cannot read is found too late, and the error says so.
+func TestConsolidationRefused(t *testing.T) {
+	ctx := t.Context()
+	s := zarr.NewMemoryStore()
+	if err := geo.Write(ctx, unlistable{s}, "g", &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "data", "x", 7, 8)}}, nil); err == nil || !strings.Contains(err.Error(), "cannot list its keys") {
+		t.Errorf("unlistable store: got error %v", err)
+	}
+	if keys := snapshot(t, s); len(keys) != 0 {
+		t.Errorf("the refused write left %v", slices.Sorted(maps.Keys(keys)))
+	}
+
+	if err := geo.Write(ctx, s, "g", &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "data", "x", 7, 8)}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := s.Get(ctx, "zarr.json", zarr.ByteRange{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Delete(ctx, "zarr.json")
+	before := snapshot(t, s)
+	more := &geo.DatasetSpec{Variables: []*geo.VariableSpec{ints(t, "data", "x", 9)}}
+	if err := geo.Write(ctx, s, "g", more, &geo.WriteOptions{AppendDim: "x"}); !errors.Is(err, zarr.ErrNotFound) || !strings.Contains(err.Error(), "root cannot be consolidated") {
+		t.Errorf("no group at the root: got error %v", err)
+	}
+	if after := snapshot(t, s); !maps.Equal(before, after) {
+		t.Errorf("no group at the root: store changed: %v", changedKeys(before, after))
+	}
+
+	s.Set(ctx, "zarr.json", root)
+	s.Set(ctx, "other/zarr.json", []byte(`{"zarr_format": 3, "node_type": "array", "shape": [1], "data_type": "int32", "fill_value": 0,
+		"chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [1]}}, "chunk_key_encoding": {"name": "default"},
+		"codecs": [{"name": "bytes", "configuration": {"endian": "little"}}, {"name": "unknown"}]}`))
+	if err := geo.Write(ctx, s, "g", more, &geo.WriteOptions{AppendDim: "x"}); err == nil || !strings.Contains(err.Error(), "the dataset is written, but") {
+		t.Errorf("a node zarr-go cannot read: got error %v", err)
+	}
+	if got := values(t, s, "g", "data"); !slices.Equal(got, []float64{7, 8, 9}) {
+		t.Errorf("a node zarr-go cannot read: data reads %v", got)
 	}
 }
 
