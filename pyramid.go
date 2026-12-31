@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"sync"
 
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -172,14 +173,19 @@ func BuildPyramid(ds *DatasetSpec, opts *PyramidOptions) (*Pyramid, error) {
 	return p, nil
 }
 
-// Write writes the pyramid to the group at path of a store: its
-// attributes to the group, and each level to the subgroup named by its
-// index, as Write writes a dataset (with xarray's to_zarr, in that order,
-// consolidating the store's metadata after the last level unless
-// opts.Consolidated is false). opts.Mode is "w-" (the default, failing if
-// the group exists) or "w" (replacing it); AppendDim and Region do not
-// apply. It checks and encodes every level before it writes the group, so
-// a pyramid it refuses leaves the store as it was.
+// Write writes the pyramid to the group at path of a store: each level to
+// the subgroup named by its index, as Write writes a dataset (with xarray's
+// to_zarr), all levels at the same time, and then its attributes to the
+// group. A reader who finds the layout there finds every level complete. The
+// store's metadata is consolidated last, unless opts.Consolidated is false.
+// opts.Mode is "w-" (the default, failing if the group exists) or "w"
+// (replacing it); AppendDim and Region do not apply.
+//
+// It checks and encodes every level before it writes the group, so a pyramid
+// it refuses leaves the store as it was. If the store fails partway through,
+// the group has no layout, and its levels hold what was written until then;
+// the error names the first level that failed. A write has up to 16 calls of
+// the store in progress for each level.
 func (p *Pyramid) Write(ctx context.Context, store zarr.WritableStore, path string, opts *WriteOptions) error {
 	var o WriteOptions
 	if opts != nil {
@@ -195,20 +201,15 @@ func (p *Pyramid) Write(ctx context.Context, store zarr.WritableStore, path stri
 	}
 	// Check and encode the group and every level before writing any of
 	// them, so a pyramid Write refuses leaves the store as it was.
-	no := false
-	group := o
-	group.Consolidated = &no
-	gw, err := prepareWrite(ctx, store, path, &DatasetSpec{Attrs: p.Attrs}, &group)
+	gw, err := prepareWrite(ctx, store, path, &DatasetSpec{Attrs: p.Attrs}, &o)
 	if err != nil {
 		return err
 	}
 	levels := make([]*writer, len(p.Levels))
 	for i, lvl := range p.Levels {
+		no := false
 		lo := o
-		lo.Mode = "w-"
-		if i < len(p.Levels)-1 {
-			lo.Consolidated = &no
-		}
+		lo.Mode, lo.Consolidated = "w-", &no
 		if levels[i], err = newWriter(store, joinKey(path, strconv.Itoa(i)), lvl, &lo); err == nil {
 			levels[i].empty = gw.empty
 			err = levels[i].prepare(ctx)
@@ -217,15 +218,42 @@ func (p *Pyramid) Write(ctx context.Context, store zarr.WritableStore, path stri
 			return fmt.Errorf("%w (pyramid level %d)", err, i)
 		}
 	}
-	if err := gw.apply(ctx); err != nil {
+	// The group first, empty: this clears what was there, and takes it out of
+	// the consolidated metadata of the groups above. Its attributes come
+	// after the levels that they promise.
+	if _, err := zarr.CreateGroup(ctx, store, gw.path, zarr.GroupSpec{ZarrFormat: gw.format}, &zarr.CreateOptions{Overwrite: gw.mode == "w"}); err != nil {
 		return err
 	}
-	for i, lw := range levels {
-		if err := lw.apply(ctx); err != nil {
-			return fmt.Errorf("%w (pyramid level %d)", err, i)
-		}
+	if err := gw.refreshSummaries(ctx, false); err != nil {
+		return err
 	}
-	return nil
+	if err := applyLevels(ctx, levels); err != nil {
+		return err
+	}
+	if err := gw.writeAttrs(ctx, gw.path, gw.groupAttrs); err != nil {
+		return err
+	}
+	return gw.applySummaries(ctx)
+}
+
+// applyLevels writes the levels' groups and variables at the same time. If
+// one fails, it stops the others, waits for them and returns the error.
+func applyLevels(ctx context.Context, levels []*writer) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var once sync.Once
+	var first error
+	for i, lw := range levels {
+		wg.Go(func() {
+			if err := lw.applyNodes(ctx); err != nil {
+				once.Do(func() { first = fmt.Errorf("%w (pyramid level %d)", err, i) })
+				cancel()
+			}
+		})
+	}
+	wg.Wait()
+	return first
 }
 
 // dimNames returns the dataset's dimensions.

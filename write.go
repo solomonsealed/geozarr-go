@@ -314,6 +314,14 @@ func (w *writer) prepare(ctx context.Context) error {
 // apply writes what prepare decided: the group, its attributes, each
 // variable in order, then the consolidated metadata.
 func (w *writer) apply(ctx context.Context) error {
+	if err := w.applyNodes(ctx); err != nil {
+		return err
+	}
+	return w.applySummaries(ctx)
+}
+
+// applyNodes writes the group, its attributes and its variables.
+func (w *writer) applyNodes(ctx context.Context) error {
 	switch {
 	case w.mode == "w" || w.mode == "w-":
 		if _, err := zarr.CreateGroup(ctx, w.store, w.path, zarr.GroupSpec{ZarrFormat: w.format}, &zarr.CreateOptions{Overwrite: w.mode == "w"}); err != nil {
@@ -334,6 +342,12 @@ func (w *writer) apply(ctx context.Context) error {
 			return fmt.Errorf("%w (variable %q)", err, wv.name)
 		}
 	}
+	return nil
+}
+
+// applySummaries brings the store's consolidated metadata up to date with
+// what was written.
+func (w *writer) applySummaries(ctx context.Context) error {
 	if w.mode == "r+" {
 		return nil // nothing that consolidated metadata holds changed
 	}

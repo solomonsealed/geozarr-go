@@ -552,7 +552,9 @@ UUID or schema URL, and reads both, as GDAL (3.13) does.
   multiscales convention, each level's `spatial:transform` and
   `spatial:shape`, and the dataset's spatial and proj properties.
 
-`Pyramid.Write` writes the group and its levels, after checking every level.
+`Pyramid.Write` checks every level, then writes them at the same time. The
+group's attributes come after the levels, so a group that has a layout has
+all of its levels, complete.
 
 `icechunksrc.Write` and `icechunksrc.WritePyramid` write to an Icechunk
 session as `icechunk.xarray.to_icechunk` does (Zarr v3, no consolidated
