@@ -1,6 +1,7 @@
 package geozarr
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -436,7 +437,6 @@ var usPerCftimeUnit = map[string]int64{
 // missing ones). fromNumpy marks datetime64 values (Python datetimes in
 // cftime.date2num, of the proleptic Gregorian calendar).
 func cftimeEncoding(dates []*Date, units, dataUnits, calendar string, dt *dtype, fromNumpy bool) (encodedTimes, error) {
-	calendar = strings.ToLower(calendar)
 	timeUnits, refStr, err := unpackTimeUnits(units)
 	if err != nil {
 		return encodedTimes{}, err
@@ -531,8 +531,8 @@ func date2num(dates []*Date, units, calendar string, fromNumpy bool) (column, er
 		}
 		// The date in the calendar of the units, field by field.
 		c := *d
-		if fromNumpy || !strings.EqualFold(c.Calendar, calendar) {
-			c.Calendar, c.HasYearZero = calendar, yearZeroDefault(calendar)
+		if fromNumpy || c.Calendar != base.Calendar {
+			c.Calendar, c.HasYearZero = base.Calendar, base.HasYearZero
 			if err := c.valid(); err != nil {
 				return column{}, err
 			}
@@ -560,7 +560,7 @@ func inferCftimeUnits(dates []Date) (string, error) {
 	}
 	var deltas []int64
 	for i := 1; i < len(dates); i++ {
-		if !strings.EqualFold(dates[i].Calendar, dates[i-1].Calendar) {
+		if dates[i].Calendar != dates[i-1].Calendar {
 			return "", fmt.Errorf("geozarr: cannot compute the time difference between dates with different calendars")
 		}
 		deltas = append(deltas, dateMicroseconds(dates[i])-dateMicroseconds(dates[i-1]))
@@ -570,6 +570,16 @@ func inferCftimeUnits(dates []Date) (string, error) {
 
 // encodeCftime encodes cftime dates as encode_cf_datetime does.
 func encodeCftime(dates []Date, units, calendar string, dt *dtype) (encodedTimes, error) {
+	// cftime gives a date its own name for the calendar. A date without one
+	// is in that of the encoding.
+	dates = slices.Clone(dates)
+	for i, d := range dates {
+		name, err := normalizeCalendar(cmp.Or(d.Calendar, calendar))
+		if err != nil {
+			return encodedTimes{}, err
+		}
+		dates[i].Calendar = name
+	}
 	dataUnits, err := inferCftimeUnits(dates)
 	if err != nil {
 		return encodedTimes{}, err

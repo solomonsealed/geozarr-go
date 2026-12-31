@@ -1024,6 +1024,85 @@ func TestWriteAppend(t *testing.T) {
 	t.Logf("steps compared by position: %v", kinds)
 }
 
+// TestWriteCalendarNames writes a time coordinate and appends to it, with
+// the names that cfCalendars, and so the tests above, leave out: CF's other
+// names for three calendars, and names in capitals. They are in the
+// encoding, in the dates, or in both.
+func TestWriteCalendarNames(t *testing.T) {
+	o := pythonOracle(t)
+	g := writeGen{gen{newRand(seed(o, 18))}}
+	ctx := context.Background()
+	names := [][2]string{{"standard", "gregorian"}, {"noleap", "365_day"}, {"all_leap", "366_day"}, {"standard", "Gregorian"}, {"noleap", "NOLEAP"}, {"360_day", "360_DAY"}}
+	for i := range cases(o, 60) {
+		name := names[i%len(names)]
+		enc := map[string]any{}
+		if g.chance(0.8) {
+			enc["calendar"] = name[1]
+		}
+		switch g.pick(4) {
+		case 0:
+			enc["units"] = "days since 0850-01-01"
+		case 1:
+			enc["units"] = "hours since 1999-12-31 06:00"
+		case 2:
+			enc["units"], enc["dtype"] = "days since 1850-01-01", "int32"
+		}
+		first := geozarr.Date{Year: 1 + g.r.Intn(2100), Month: 1 + g.r.Intn(12), Day: 1 + g.r.Intn(28), Hour: 12 * g.pick(2), Calendar: name[g.pick(2)], HasYearZero: name[0] != "standard"}
+		hours := []int{6, 24, 30 * 24}[g.pick(3)]
+		numpy := g.chance(0.3) // datetime64, from January 2001
+		if numpy {
+			hours = 6
+		}
+		// Two steps at first, so that the units fit those appended.
+		series := func(start, n int) *geozarr.DatasetSpec {
+			times := &geozarr.Data{Shape: []uint64{uint64(n)}}
+			if numpy {
+				v := make([]int64, n)
+				for k := range v {
+					v[k] = (978307200 + int64(start+k)*int64(hours)*3600) * 1e9
+				}
+				times.Values, _ = zarr.FromValues(times.Shape, zarr.Datetime64("ns", 1), v)
+			} else {
+				for k := range n {
+					d := first.AddMicroseconds(int64(start+k) * int64(hours) * 3600e6)
+					d.Calendar = first.Calendar
+					times.Dates = append(times.Dates, d)
+				}
+			}
+			e := map[string]any{}
+			if start == 0 {
+				e = enc
+			}
+			return &geozarr.DatasetSpec{Variables: []*geozarr.VariableSpec{
+				{Name: "time", Dims: []string{"time"}, Data: times, Encoding: e},
+				{Name: "count", Dims: []string{"time"}, Data: g.values("int16", times.Shape), Encoding: map[string]any{}},
+			}}
+		}
+		dir := fmt.Sprintf("out/calendars/%d", i)
+		failed := t.Failed()
+		st := writeStore(o, dir+"/go")
+		format := 2 + i%2
+		for k, s := range []struct {
+			ds   *geozarr.DatasetSpec
+			opts *geozarr.WriteOptions
+		}{
+			{series(0, 2), &geozarr.WriteOptions{ZarrFormat: format}},
+			{series(2, 3), &geozarr.WriteOptions{ZarrFormat: format, AppendDim: "time"}},
+		} {
+			label := fmt.Sprintf("case %d step %d (%s, dates in %s, encoding %v)", i, k, dir, first.Calendar, enc)
+			var py pyStore
+			pyErr := o.call("write_dataset", map[string]any{"path": dir + "/py", "fresh": k == 0, "dataset": datasetWire(s.ds, format), "options": optionsWire(s.opts)}, &py)
+			goErr := geozarr.Write(ctx, st, "", s.ds, s.opts)
+			if !agree(t, label, goErr, pyErr) || goErr != nil || !compareStores(t, label, st, py) {
+				break
+			}
+			compareReopened(t, o, label, st, dir+"/go", "", k, py)
+			count("write steps compared", 1)
+		}
+		keepFailed(t, o, dir, failed)
+	}
+}
+
 func TestWriteGeoreferencing(t *testing.T) {
 	o := pythonOracle(t)
 	g := writeGen{gen{newRand(seed(o, 12))}}

@@ -18,8 +18,11 @@ type Date struct {
 	Year, Month, Day     int
 	Hour, Minute, Second int
 	Microsecond          int
-	Calendar             string // "standard", "proleptic_gregorian", "julian", "noleap", "all_leap", "360_day" or "tai"
-	HasYearZero          bool   // whether year 0 exists (otherwise year -1 precedes year 1)
+	// Calendar is "standard", "proleptic_gregorian", "julian", "noleap",
+	// "all_leap", "360_day" or "tai". Dates to write can have CF's other
+	// names for these: "gregorian", "365_day" and "366_day".
+	Calendar    string
+	HasYearZero bool // whether year 0 exists (otherwise year -1 precedes year 1)
 }
 
 // String formats d as cftime does ("2000-01-01 00:00:00", with
@@ -196,7 +199,8 @@ var cumDays = [2][13]int64{
 }
 
 // dayNumber returns a day count of d's date in its calendar, consecutive
-// days having consecutive numbers.
+// days having consecutive numbers. d.Calendar must be a name that
+// normalizeCalendar returns.
 func (d Date) dayNumber() int64 {
 	y := astronomical(d.Year, d.HasYearZero)
 	switch d.Calendar {
@@ -213,8 +217,10 @@ func (d Date) dayNumber() int64 {
 		return y*365 + cumDays[0][d.Month-1] + int64(d.Day) - 1
 	case "all_leap":
 		return y*366 + cumDays[1][d.Month-1] + int64(d.Day) - 1
+	case "360_day":
+		return y*360 + int64(d.Month-1)*30 + int64(d.Day) - 1
 	}
-	return y*360 + int64(d.Month-1)*30 + int64(d.Day) - 1 // 360_day
+	panic(fmt.Sprintf("geozarr: no calendar %q", d.Calendar))
 }
 
 // fromDayNumber sets d's date to day n of its calendar.
@@ -254,8 +260,17 @@ func (d *Date) fromDayNumber(n int64) {
 const usPerDay = 86400 * 1000000
 
 // AddMicroseconds returns d plus us microseconds in its calendar, as
-// adding a timedelta to a cftime date does.
-func (d Date) AddMicroseconds(us int64) Date { return d.addMicroseconds(us) }
+// adding a timedelta to a cftime date does. The result has cftime's name
+// for the calendar ("noleap" for "365_day"). In a calendar cftime does not
+// know there is no result, and AddMicroseconds returns the zero Date.
+func (d Date) AddMicroseconds(us int64) Date {
+	calendar, err := normalizeCalendar(d.Calendar)
+	if err != nil {
+		return Date{}
+	}
+	d.Calendar = calendar
+	return d.addMicroseconds(us)
+}
 
 // addMicroseconds returns d plus us microseconds, as adding a timedelta
 // to a cftime date does.
