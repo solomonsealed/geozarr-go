@@ -647,7 +647,7 @@ func TestGrids(t *testing.T) {
 	o := pythonOracle(t)
 	g := newGridGen(o, 7)
 	ctx := context.Background()
-	var compared, clips, ambiguous int
+	var compared, clips, ambiguous, last int
 	// compare compares a case, reporting whether to go on.
 	compare := func(g gridGen, c *gridCase, i int, path string) bool {
 		failed := t.Failed()
@@ -667,7 +667,18 @@ func TestGrids(t *testing.T) {
 			t.Errorf("%s: %v (Python dims %s %s)", label, err, py.Dims.OK, py.Dims.Error)
 			return true
 		}
-		n, ok := compareGrid(t, o, g.r, label, grid, py, c.region)
+		// g.r also makes the datasets. The points for a CRS that only a grid
+		// mapping that is not a coordinate gives come from another source,
+		// so that the datasets after this one stay the recorded ones.
+		r := g.r
+		name, _ := ds.Variable("data").Attributes["grid_mapping"].(string)
+		if gm := ds.Variable(name); gm != nil && !gm.Coord {
+			last++
+			if _, err := geozarr.CRSFromCF(gm.Attributes); err == nil {
+				r = newRand(int64(i))
+			}
+		}
+		n, ok := compareGrid(t, o, r, label, grid, py, c.region)
 		compared += n
 		if !ok {
 			return true
@@ -699,7 +710,7 @@ func TestGrids(t *testing.T) {
 	}
 	count("grid properties", compared)
 	count("clip boxes", clips)
-	t.Logf("%d values compared, %d clip boxes (%d ambiguous at a cell edge)", compared, clips, ambiguous)
+	t.Logf("%d values compared, %d clip boxes (%d ambiguous at a cell edge), %d grid mappings that are not coordinates", compared, clips, ambiguous, last)
 }
 
 // compareGrid compares a Go grid with rioxarray's description of it,

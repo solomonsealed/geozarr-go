@@ -18,7 +18,9 @@ import (
 // GeoOptions are the options of DatasetSpec.WriteCRS and WriteTransform.
 type GeoOptions struct {
 	// GridMapping names the CF grid mapping variable: by default the one
-	// the data variables name, or "spatial_ref".
+	// the data variables name, or "spatial_ref". If the dataset has no
+	// spatial dimensions, no variable names it in the store, and Grid and
+	// rioxarray find only "spatial_ref".
 	GridMapping string
 	// Zarr writes the proj and spatial conventions' attributes to the
 	// dataset (rioxarray's Convention.ZARR) instead of a grid mapping.
@@ -93,6 +95,9 @@ func rioxarrayAttrs(c *CRS) (string, Attrs, error) {
 // spatial dimensions. With opts.Zarr it sets proj:wkt2 in the dataset's
 // attributes instead.
 //
+// Like Grid, it leaves out a GeoTransform that the coordinates contradict
+// if the variable that holds it is not flagged Coord.
+//
 // Unlike rioxarray, it refuses a grid mapping name that would replace a
 // dimension or a variable other than a scalar coordinate or grid mapping.
 func (ds *DatasetSpec) WriteCRS(crs *CRS, opts *GeoOptions) error {
@@ -112,9 +117,9 @@ func (ds *DatasetSpec) WriteCRS(crs *CRS, opts *GeoOptions) error {
 		ds.Attrs.Set("proj:wkt2", wkt)
 		return nil
 	}
-	t, err := ds.storedTransform()
-	if err != nil {
-		return err
+	g := ds.grid()
+	if g.storedErr != nil {
+		return g.storedErr
 	}
 	gm := opts.GridMapping
 	if gm == "" {
@@ -126,8 +131,8 @@ func (ds *DatasetSpec) WriteCRS(crs *CRS, opts *GeoOptions) error {
 		return err
 	}
 	attrs = attrs.Clone()
-	if t != nil {
-		attrs.Set("GeoTransform", gdalTransformString(*t))
+	if g.Stored != nil {
+		attrs.Set("GeoTransform", gdalTransformString(*g.Stored))
 	}
 	ds.removeVariable(gm)
 	zero, _ := zarr.FromSlice([]uint64{}, []int64{0})
@@ -174,13 +179,14 @@ func (ds *DatasetSpec) WriteTransform(t Affine, opts *GeoOptions) error {
 	if err := ds.checkGridMappingName(gm, dims); err != nil {
 		return err
 	}
-	v := ds.Variable(gm)
-	if v == nil || !v.Coord {
+	v := ds.gridMapping(gm)
+	if v == nil {
 		ds.removeVariable(gm)
 		zero, _ := zarr.FromSlice([]uint64{}, []int64{0})
-		v = &VariableSpec{Name: gm, Dims: []string{}, Data: &Data{Values: zero}, Encoding: map[string]any{}, Coord: true}
+		v = &VariableSpec{Name: gm, Dims: []string{}, Data: &Data{Values: zero}, Encoding: map[string]any{}}
 		ds.Variables = append(ds.Variables, v)
 	}
+	v.Coord = true
 	v.Attrs = v.Attrs.Clone()
 	v.Attrs.Set("GeoTransform", gdalTransformString(t))
 	ds.writeGridMapping(gm)
@@ -243,6 +249,17 @@ func isGridMapping(attrs Attrs) bool {
 		}
 	}
 	return false
+}
+
+// gridMapping returns the dataset's grid mapping variable gm, or nil if it
+// has none. A dataset made from one that Open read has it as a scalar
+// variable that is not a coordinate.
+func (ds *DatasetSpec) gridMapping(gm string) *VariableSpec {
+	v := ds.Variable(gm)
+	if v != nil && (v.Coord || len(v.Dims) == 0 && isGridMapping(v.Attrs)) {
+		return v
+	}
+	return nil
 }
 
 func (ds *DatasetSpec) removeVariable(name string) {

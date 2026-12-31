@@ -62,6 +62,13 @@ var (
 //   - The stored transform is the grid mapping's GeoTransform; otherwise
 //     spatial:transform; otherwise a "transform" attribute.
 //
+// xarray stores a grid mapping without making it a coordinate, and
+// rioxarray finds it only if xarray opened the dataset with
+// decode_coords="all". Grid takes the CRS and the transform from it if it
+// finds them nowhere else. A GeoTransform that the coordinates contradict
+// does not count then: xarray does not update it when it slices, coarsens
+// or reverses a dataset.
+//
 // The group's proj properties apply to an array that has none, and its
 // spatial properties to an array that does not set them, both if the
 // group declares the convention. A spatial:transform of node-registered
@@ -134,10 +141,13 @@ func (ds *Dataset) grid(ctx context.Context, v *Variable, parents []map[string]a
 	}
 
 	gm := coordsOf("spatial_ref")
+	var last *Variable // a grid mapping that is not a coordinate
 	switch name := attrs["grid_mapping"].(type) {
 	case nil:
 	case string:
-		gm = coordsOf(name)
+		if gm = coordsOf(name); gm == nil {
+			last = ds.Variables[name]
+		}
 	case []any, map[string]any:
 		err := fmt.Errorf("geozarr: grid_mapping %v is not a name", name)
 		g.crsErr, g.storedErr = err, err
@@ -161,7 +171,43 @@ func (ds *Dataset) grid(ctx context.Context, v *Variable, parents []map[string]a
 			g.y0, g.y1, g.coordErr = ends(ctx, cy)
 		}
 	}
+	if last != nil {
+		if g.crs == nil {
+			if crs, err := gridCRS(last, nil); crs != nil || g.crsErr == nil {
+				g.crs, g.crsErr = crs, err
+			}
+		}
+		g.addGeoTransform(last.Attributes)
+	}
 	return g, nil
+}
+
+// addGeoTransform makes the GeoTransform of gm, the attributes of a grid
+// mapping that is not a coordinate, the grid's stored transform if it has
+// none and its coordinates do not say otherwise.
+func (g *Grid) addGeoTransform(gm map[string]any) {
+	if g.Stored != nil || g.storedErr != nil {
+		return
+	}
+	t, err := storedTransform(&Variable{Attributes: gm}, nil)
+	if g.coords && (t == nil || !g.agrees(*t)) {
+		return
+	}
+	g.Stored, g.storedErr = t, err
+}
+
+// agrees reports whether t puts the centres of the first and last cells
+// where the coordinates do, to a thousandth of a cell. Coordinates along X
+// and Y cannot describe a grid that is rotated, so they do not count then.
+func (g *Grid) agrees(t Affine) bool {
+	if !t.rectilinear() || t.rotated() {
+		return true
+	}
+	at := func(col, row int, x, y float64) bool {
+		tx, ty := t.Apply(float64(col)+0.5, float64(row)+0.5)
+		return math.Abs(tx-x) <= 1e-3*math.Abs(t[0]) && math.Abs(ty-y) <= 1e-3*math.Abs(t[4])
+	}
+	return g.coordErr == nil && at(0, 0, g.x0, g.y0) && at(g.Width-1, g.Height-1, g.x1, g.y1)
 }
 
 // oneDimensional checks that the X and Y coordinates, of ndx and ndy
@@ -676,7 +722,7 @@ func (g *Grid) clipBox(minx, miny, maxx, maxy float64, crs *CRS, autoExpand, lim
 			return Window{}, fmt.Errorf("%w: at least one of the raster x,y coordinates has only one point", ErrOneDimensional)
 		}
 	}
-	if g.crsErr != nil {
+	if crs != nil && g.crsErr != nil { // a box in the grid's CRS needs no CRS
 		return Window{}, g.crsErr
 	}
 	if crs != nil && g.crs == nil {

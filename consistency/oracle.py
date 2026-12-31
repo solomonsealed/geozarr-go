@@ -1024,13 +1024,54 @@ def effective_attrs(attrs, parents):
     return attrs
 
 
+def with_grid_mapping(da, ds):
+    """da with the grid mapping it names among its coordinates, where
+    open_zarr puts it with decode_coords="all". As in Go, it comes last: with
+    its CRS if rioxarray finds none without it, and its GeoTransform if
+    rioxarray finds no transform and the coordinates do not contradict it."""
+    name = da.attrs.get("grid_mapping")
+    if not isinstance(name, str) or name in da.coords or name not in ds.variables:
+        return da
+    attrs = dict(ds.variables[name].attrs)
+    gt = attrs.pop("GeoTransform", None)
+    if da.rio.crs is not None:
+        attrs = {}
+    if gt is not None and da.rio._cached_transform() is None and coordinates_agree(da, gt):
+        attrs["GeoTransform"] = gt
+    return da.assign_coords({name: ((), 0, attrs)})
+
+
+def coordinates_agree(da, gt):
+    from affine import Affine
+    from rioxarray.exceptions import MissingSpatialDimensionError
+
+    t = Affine.from_gdal(*(float(v) for v in gt.split()))
+    if not t.is_rectilinear or t.b == t.d != 0:
+        return True  # rotated
+    try:
+        x_dim, y_dim = da.rio.x_dim, da.rio.y_dim
+    except MissingSpatialDimensionError:
+        return True
+    if x_dim not in da.coords or y_dim not in da.coords:
+        return True
+    xs, ys = da.coords[x_dim], da.coords[y_dim]
+    if xs.ndim != 1 or ys.ndim != 1:
+        return False
+    for col, row in ((0, 0), (xs.size - 1, ys.size - 1)):
+        x = t.a * (col + 0.5) + t.b * (row + 0.5) + t.c
+        y = t.d * (col + 0.5) + t.e * (row + 0.5) + t.f
+        if abs(x - float(xs[col])) > 1e-3 * abs(t.a) or abs(y - float(ys[row])) > 1e-3 * abs(t.e):
+            return False
+    return True
+
+
 def grid_dataarray(req):
     import rioxarray  # noqa: F401  (registers .rio)
 
     ds = open_xr(req)
     da = ds[req["var"]].copy(deep=False)
     da.attrs = effective_attrs(dict(da.attrs), [dict(ds.attrs)] + req.get("parents", []))
-    return da
+    return with_grid_mapping(da, ds)
 
 
 def attempt(fn):
