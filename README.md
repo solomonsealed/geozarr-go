@@ -506,7 +506,9 @@ rioxarray's `write_crs` and `write_transform` do: in a CF grid mapping
 variable (`crs_wkt`, `spatial_ref`, the CF parameters and `GeoTransform`),
 or with `GeoOptions{Zarr: true}` as the proj and spatial conventions'
 attributes. CRSs from built-in codes are written with the WKT GDAL writes
-for them; CRSs from CF grid mappings as pyproj exports them. Unlike
+for them; CRSs from CF grid mappings as pyproj exports them. Seven codes get
+pyproj's WKT2 instead (EPSG:2163, 3073, 3454, 3973, 3974, 3975 and 9311),
+because GDAL writes another CRS for them, up to 169 km away. Unlike
 rioxarray, they refuse a grid mapping name that would replace a dimension
 or a variable other than a scalar coordinate or grid mapping (rioxarray
 replaces a data variable of that name).

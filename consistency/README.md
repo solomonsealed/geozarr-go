@@ -285,6 +285,13 @@ them, and each place is commented in the tests:
   scalar coordinates and grid mappings. The generated datasets have no
   variables of the generated names but scalar coordinates, so none
   reaches this.
+- **Go stores the CRS of seven codes that GDAL replaces.** For EPSG:2163,
+  3073, 3454, 3973, 3974 and 3975, which are deprecated, GDAL writes the
+  code that came after them, and for EPSG:9311 a WKT1 without its spherical
+  method. rasterio computes with the same CRS, so rioxarray's data and text
+  fit each other. Go computes with the code's own CRS, as PROJ does, and
+  stores pyproj's WKT2 of it. `TestWriteGeoreferencing` leaves these codes
+  out; `TestStoredCRSPlace` in `crs_meta_test.go` covers them.
 - **Go refuses a chunks encoding other than ints.** xarray turns
   `encoding["chunks"]` into a tuple and ignores it if its length is not the
   variable's number of dimensions, as Go does for a list of ints. It

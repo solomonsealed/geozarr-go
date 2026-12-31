@@ -4,6 +4,13 @@ attributes rioxarray's write_crs gives it (pyproj's CF grid mapping, and
 that WKT as crs_wkt and spatial_ref), so that Go writes them byte for
 byte.
 
+Where GDAL's WKT places things elsewhere than the code does, it has pyproj's
+WKT2 of the code instead, with the attributes pyproj gives that. GDAL writes
+the replacement of a deprecated code, such as EPSG:4457 for EPSG:3454, and
+its WKT1 has no name for the spherical method of EPSG:9311. That suits
+rasterio, which computes with the same CRS, but Go computes with the code's
+own, as PROJ does.
+
     .venv/bin/python -I consistency/gen_crs_meta.py
 """
 
@@ -16,6 +23,7 @@ import warnings
 
 warnings.simplefilter("ignore")
 
+import numpy as np  # noqa: E402
 import pyproj  # noqa: E402
 import rasterio.crs  # noqa: E402
 
@@ -39,8 +47,18 @@ def codes():
     return ["OGC:CRS84", "OGC:CRS83", "OGC:CRS27"] + sorted(set(out), key=lambda c: int(c.split(":")[1]))
 
 
+def same_place(code, wkt):
+    """Whether a WKT gives the coordinates that PROJ gives for a code, to 1 mm."""
+    a, b = pyproj.CRS.from_user_input(code), pyproj.CRS.from_wkt(wkt)
+    if a.is_geographic:
+        return b.is_geographic
+    lon, lat = np.meshgrid(np.arange(-180, 180, 5), np.arange(-88, 89, 4))
+    x, y = (pyproj.Transformer.from_crs(c.geodetic_crs, c, always_xy=True).transform(lon, lat) for c in (a, b))
+    near = np.hypot(*x) < 1e7  # not where a projection runs off to infinity
+    return bool(near.any()) and np.allclose(np.array(x)[:, near], np.array(y)[:, near], rtol=0, atol=1e-3)
+
+
 def main():
-    import numpy as np
     import rioxarray  # noqa: F401
     import xarray as xr
 
@@ -50,8 +68,13 @@ def main():
         # codes) and pyproj.
         da = xr.DataArray(np.zeros((1, 1)), dims=("y", "x")).rio.write_crs(code)
         attrs = da.spatial_ref.attrs
+        wkt = rasterio.crs.CRS.from_user_input(code).to_wkt()
+        if not same_place(code, wkt):
+            attrs = pyproj.CRS.from_user_input(code).to_cf()
+            wkt = attrs["spatial_ref"] = attrs["crs_wkt"]
+            print(f"{code}: GDAL writes another CRS")
         meta[code] = {
-            "wkt": rasterio.crs.CRS.from_user_input(code).to_wkt(),
+            "wkt": wkt,
             "attrs": [[k, list(v) if isinstance(v, tuple) else v] for k, v in attrs.items()],
         }
     out = os.path.join(HERE, "..", "crs_meta.json.gz")
