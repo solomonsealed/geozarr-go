@@ -187,6 +187,15 @@ them, and each place is commented in the tests:
 - **PROJ writes an EPSG parameter name into its own ESRI WKT of EPSG:3410
   and ignores it reading it back**, so pyproj projects that form with a
   standard parallel of 0 instead of 30. Go reads what the WKT says.
+- **Go reads more from the names in a CF grid mapping.** Where only
+  `horizontal_datum_name` or `geographic_crs_name` tells the ellipsoid, both
+  look it up in PROJ's database. pyproj finds a datum only if it is spelled
+  as there, and takes WGS 84 for others, such as `NAD_1927`. It also takes
+  WGS 84, whatever the `geographic_crs_name` is, if the prime meridian is
+  given. Go ignores case and punctuation, and uses the name in both cases. It
+  also keeps reading longitudes and latitudes with a `geographic_crs_name`
+  that neither finds, which pyproj refuses. The generated grid mappings have
+  no names; `TestCFNames` in `crs_names_test.go` covers them.
 - **Outside their domain, PROJ inverts some projections to NaN rather than
   failing**, and GDAL lets the NaN into transformed bounds. Go leaves those
   points out. `TestTransformBounds` skips boxes GDAL bounds with NaN.
@@ -317,15 +326,6 @@ them, and each place is commented in the tests:
   fit each other. Go computes with the code's own CRS, as PROJ does, and
   stores pyproj's WKT2 of it. `TestWriteGeoreferencing` leaves these codes
   out; `TestStoredCRSPlace` in `crs_meta_test.go` covers them.
-- **Go reads more from the names in a CF grid mapping.** Where only
-  `horizontal_datum_name` or `geographic_crs_name` tells the ellipsoid, both
-  look it up in PROJ's database. pyproj finds a datum only if it is spelled
-  as there, and takes WGS 84 for others, such as `NAD_1927`. It also takes
-  WGS 84, whatever the `geographic_crs_name` is, if the prime meridian is
-  given. Go ignores case and punctuation, and uses the name in both cases. It
-  also keeps reading longitudes and latitudes with a `geographic_crs_name`
-  that neither finds, which pyproj refuses. The generated grid mappings have
-  no names; `TestCFNames` in `crs_names_test.go` covers them.
 - **Go refuses a chunks encoding other than ints.** xarray turns
   `encoding["chunks"]` into a tuple and ignores it if its length is not the
   variable's number of dimensions, as Go does for a list of ints. It
