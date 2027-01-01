@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -233,6 +234,9 @@ func (p *Pyramid) Write(ctx context.Context, store zarr.WritableStore, path stri
 	}
 	if err := applyLevels(ctx, levels); err != nil {
 		return err
+	}
+	for _, lw := range levels {
+		maps.Copy(gw.stored, lw.stored)
 	}
 	if err := gw.writeAttrs(ctx, gw.path, gw.groupAttrs); err != nil {
 		return err
