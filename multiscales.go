@@ -6,6 +6,9 @@ import (
 	"math"
 	"path"
 	"slices"
+	"strings"
+
+	zarr "github.com/solomonsealed/zarr-go"
 )
 
 // Multiscales returns the dataset's multiscales layout, nil if it has
@@ -63,31 +66,85 @@ func (m *Multiscales) index() map[string]int {
 // spatial:transform, or from the last if it is an array of the multiscales
 // group. The transform is scaled about the outer corner of the grid. It does
 // not count for a level with coordinates of its own.
+//
+// A level that the consolidated metadata of the dataset's group lists is
+// opened from it too, as it was when the source opened the group. To see
+// what is appended to a level later, use a new source.
 func (ds *Dataset) OpenLevel(ctx context.Context, l Level) (*Dataset, error) {
 	p := ds.Path
 	if l.Asset != "." {
 		p = joinPath(ds.Path, l.Asset)
 	}
-	dir, base := path.Split(p)
-	dir = path.Clean("/" + dir)[1:]
-	if p != ds.Path {
-		info, err := ds.src.Group(ctx, dir)
-		if err != nil {
+	level := ds.listedAsset(ctx, p)
+	if level == nil {
+		var err error
+		if level, err = ds.openAsset(ctx, p); err != nil {
 			return nil, fmt.Errorf("geozarr: level %q: %w", l.Asset, err)
 		}
-		if slices.Contains(info.Arrays, base) {
-			p = dir
-		}
-	}
-	level, err := Open(ctx, ds.src, p)
-	if err != nil {
-		return nil, fmt.Errorf("geozarr: level %q: %w", l.Asset, err)
 	}
 	level.parentAttrs = ds.levelParents(l)
 	if l.Attrs["spatial:transform"] == nil {
 		level.source = ds.sourceOf(l)
 	}
 	return level, nil
+}
+
+// openAsset opens the group at p, or the group that holds the array at p.
+func (ds *Dataset) openAsset(ctx context.Context, p string) (*Dataset, error) {
+	dir, base := path.Split(p)
+	dir = path.Clean("/" + dir)[1:]
+	switch {
+	case p == ds.Path: // the dataset's own group
+	case dir != strings.Trim(ds.Path, "/"):
+		g, err := listGroup(ctx, ds.src, dir)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(g.Arrays, base) {
+			return openListed(ctx, ds.src, dir, "", g)
+		}
+	case ds.Variables[base] != nil:
+		level, err := Open(ctx, ds.src, dir)
+		if err == nil && level.Variables[base] == nil {
+			return nil, fmt.Errorf("%w: array %q", zarr.ErrNotFound, base) // it is gone
+		}
+		return level, err
+	}
+	return Open(ctx, ds.src, p)
+}
+
+// listedAsset is openAsset for a level that the consolidated metadata of the
+// dataset's group lists. It returns nil for any other.
+func (ds *Dataset) listedAsset(ctx context.Context, p string) *Dataset {
+	if ds.group == nil || !ds.group.Consolidated() {
+		return nil
+	}
+	rel := p // relative to the group
+	if top := strings.Trim(ds.Path, "/"); top != "" {
+		var below bool
+		if rel, below = strings.CutPrefix(p, top+"/"); !below {
+			return nil
+		}
+	}
+	node, err := ds.group.Member(ctx, rel)
+	if _, ok := node.(*zarr.Array); ok && err == nil {
+		p, _ = splitPath(p)
+		if rel, _ = splitPath(rel); rel == "" {
+			node = ds.group
+		} else {
+			node, err = ds.group.Member(ctx, rel)
+		}
+	}
+	g, ok := node.(*zarr.Group)
+	if !ok || err != nil {
+		return nil
+	}
+	l, err := list(ctx, g)
+	if err != nil || len(l.Arrays) == 0 {
+		return nil // the arrays may be there without being listed
+	}
+	level, _ := openListed(ctx, ds.src, p, "", l)
+	return level
 }
 
 // levelParents returns the attributes the arrays of a level inherit from the
