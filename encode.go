@@ -88,11 +88,15 @@ type encVar struct {
 	name  string
 	dims  []string
 	shape []uint64
-	col   *column       // numeric values (datetime64 and timedelta64 included)
-	nd    *zarr.NDArray // other values (strings, bytes), written as they are
-	dates []Date        // cftime dates
-	attrs Attrs
-	enc   pyDict
+	// The values of numbers, strings and bytes are those of nd, with changes
+	// to make to numbers. col then has the first number, changed, for the type
+	// that they get. Times are all in col, or in dates.
+	nd      *zarr.NDArray
+	changes []func(*column) error
+	col     *column
+	dates   []Date // cftime dates
+	attrs   Attrs
+	enc     pyDict
 	// existing marks times for an existing variable. It keeps its units,
 	// calendar and data type (those of enc), so the numbers must be right
 	// for these.
@@ -107,6 +111,16 @@ func (v *encVar) dtype() dtype {
 		return dtObject
 	}
 	return dtypeOf(v.nd.DataType)
+}
+
+// change changes every value on its own by f, in place. Of the numbers of an
+// array only the first is changed here, which tells their new type, or that
+// f cannot take theirs. ndarray changes them all, a block at a time.
+func (v *encVar) change(f func(*column) error) error {
+	if v.nd != nil {
+		v.changes = append(v.changes, f)
+	}
+	return f(v.col)
 }
 
 // safeSetitem is xarray's safe_setitem: attributes encoding sets must not
@@ -150,23 +164,26 @@ func newEncVar(spec *VariableSpec) (*encVar, error) {
 			v.shape = []uint64{uint64(len(d.Dates))}
 		}
 	default:
-		v.shape = d.Values.Shape
-		dt := dtypeOf(d.Values.DataType)
-		if numeric(dt) || dt.kind == 'M' || dt.kind == 'm' {
-			c, err := columnOf(d.Values, dt)
-			if err != nil {
-				return nil, err
+		v.nd, v.shape = d.Values, d.Values.Shape
+		dt, values := dtypeOf(d.Values.DataType), *d.Values
+		if !numeric(dt) && dt.kind != 'M' && dt.kind != 'm' {
+			break
+		}
+		if n, size := values.Len(), values.DataType.Size; numeric(dt) && n > 1 && len(values.Data) == n*size {
+			values.Shape, values.Data = []uint64{1}, values.Data[:size]
+		}
+		c, err := columnOf(&values, dt)
+		if err != nil {
+			return nil, err
+		}
+		v.col = &c
+		if !numeric(dt) {
+			switch dt.unit {
+			case "s", "ms", "us", "ns":
+			default:
+				return nil, fmt.Errorf("%w: %s values (only s, ms, us and ns, as pandas)", errUnsupported, dt)
 			}
-			if dt.kind == 'M' || dt.kind == 'm' {
-				switch dt.unit {
-				case "s", "ms", "us", "ns":
-				default:
-					return nil, fmt.Errorf("%w: %s values (only s, ms, us and ns, as pandas)", errUnsupported, dt)
-				}
-			}
-			v.col = &c
-		} else {
-			v.nd = d.Values
+			v.nd = nil
 		}
 	}
 	if len(v.shape) != len(v.dims) {
@@ -337,8 +354,7 @@ func (v *encVar) encodeScaleOffset() error {
 			return err
 		}
 	}
-	c, err := v.col.astype(dt)
-	if err != nil {
+	if err := v.change(func(c *column) error { return c.castTo(c, dt) }); err != nil {
 		return err
 	}
 	for _, k := range []string{"add_offset", "scale_factor"} {
@@ -360,11 +376,10 @@ func (v *encVar) encodeScaleOffset() error {
 		if k == "scale_factor" {
 			op = '/'
 		}
-		if c, err = inPlace(c, op, s); err != nil {
+		if err := v.change(func(c *column) error { return inPlace(c, op, s) }); err != nil {
 			return err
 		}
 	}
-	v.col = &c
 	return nil
 }
 
@@ -595,23 +610,27 @@ func (v *encVar) encodeMask() error {
 				if err != nil {
 					return err
 				}
-				out, err := v.col.astype(rt)
-				if err != nil {
-					return err
-				}
 				fc, err := scalarIn(fs, rt)
 				if err != nil {
 					return err
 				}
-				for k, x := range v.col.i {
-					if x == math.MinInt64 {
-						out.setFrom(k, fc, 0)
+				if err := v.change(func(c *column) error {
+					var ints []int64
+					if c.dt.kind == 'i' {
+						ints = c.i
 					}
+					err := c.castTo(c, rt)
+					for k, x := range ints {
+						if x == math.MinInt64 && err == nil {
+							c.setFrom(k, fc, 0)
+						}
+					}
+					return err
+				}); err != nil {
+					return err
 				}
-				v.col = &out
 			} else {
-				out, err := fillna(*v.col, fs)
-				if err != nil {
+				if err := v.change(func(c *column) error { return fillna(c, fs) }); err != nil {
 					return err
 				}
 				if timeLike(units) != "" && (fs.dt.kind == 'i' || fs.dt.kind == 'u' || fs.i != nil) {
@@ -619,11 +638,10 @@ func (v *encVar) encodeMask() error {
 					if fs.weak {
 						t = dtInt64
 					}
-					if out, err = v.castInts(out, t); err != nil {
+					if err := v.change(func(c *column) error { return v.castInts(c, t) }); err != nil {
 						return err
 					}
 				}
-				v.col = &out
 			}
 		}
 	}
@@ -633,14 +651,15 @@ func (v *encVar) encodeMask() error {
 		}
 		if v.col != nil {
 			signed := dtype{kind: 'i', size: v.col.dt.size}
-			c, err := castColumn(around(*v.col), signed)
-			if err != nil {
+			if err := v.change(func(c *column) error {
+				around(c)
+				if err := castColumn(c, signed); err != nil {
+					return err
+				}
+				return castColumn(c, dt)
+			}); err != nil {
 				return err
 			}
-			if c, err = castColumn(c, dt); err != nil {
-				return err
-			}
-			v.col = &c
 		}
 		v.attrs.Set("_FillValue", fill)
 	}
@@ -673,34 +692,32 @@ func (v *encVar) encodeDType() error {
 	if v.col == nil {
 		return fmt.Errorf("%w: casting %s values to %s", errUnsupported, v.dtype(), *dt)
 	}
-	c := *v.col
-	if dt.isInt() {
-		c, err = v.castInts(c, *dt)
-	} else {
-		c, err = castColumn(c, *dt)
-	}
-	if err != nil {
-		return err
-	}
-	v.col = &c
-	return nil
+	return v.change(func(c *column) error {
+		if dt.isInt() {
+			return v.castInts(c, *dt)
+		}
+		return castColumn(c, *dt)
+	})
 }
 
 // castInts rounds values and casts them to an integer type. NumPy's cast
 // wraps the numbers that do not fit and takes NaN for 0, which gives other
 // times: those for an existing variable are refused then.
-func (v *encVar) castInts(c column, t dtype) (column, error) {
-	c = around(c)
-	out, err := castColumn(c, t)
-	if err != nil || !v.existing {
-		return out, err
+func (v *encVar) castInts(c *column, t dtype) error {
+	around(c)
+	if !v.existing {
+		return castColumn(c, t)
+	}
+	times := c.copy()
+	if err := castColumn(c, t); err != nil {
+		return err
 	}
 	for k := range c.len() {
-		if out.toFloatValue(k, 8) != c.toFloatValue(k, 8) {
-			return out, fmt.Errorf("geozarr: the existing variable is stored as %s, which cannot hold these times: they are out of its range, or NaT without a _FillValue", t)
+		if c.toFloatValue(k, 8) != times.toFloatValue(k, 8) {
+			return fmt.Errorf("geozarr: the existing variable is stored as %s, which cannot hold these times: they are out of its range, or NaT without a _FillValue", t)
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // encodeDefaultFill is DefaultFillvalueCoder.encode: floats get a NaN

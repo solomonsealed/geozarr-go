@@ -584,9 +584,9 @@ func (d *Data) Float64s() ([]float64, error) {
 	return d.Values.Float64s()
 }
 
-// decodeBlock is the number of values that Decode masks and scales at a
-// time. The columns this takes fit into the processor's cache.
-const decodeBlock = 1024
+// blockSize is the number of values that Decode and Write change at a time.
+// The columns this takes fit into the processor's cache.
+const blockSize = 1024
 
 // Decode decodes raw values, read from the variable's array.
 func (d *Decoder) Decode(raw *zarr.NDArray) (*Data, error) {
@@ -613,8 +613,8 @@ func (d *Decoder) Decode(raw *zarr.NDArray) (*Data, error) {
 	}
 	data := make([]byte, n*d.out.size)
 	block := &zarr.NDArray{Shape: []uint64{0}, DataType: raw.DataType}
-	for i := 0; i < max(n, 1); i += decodeBlock { // no values can be an error too
-		k := min(decodeBlock, n-i)
+	for i := 0; i < max(n, 1); i += blockSize { // no values can be an error too
+		k := min(blockSize, n-i)
 		block.Shape[0], block.Data = uint64(k), raw.Data[i*size:(i+k)*size]
 		if err := d.decodeNumbers(&c, block); err != nil {
 			return nil, err

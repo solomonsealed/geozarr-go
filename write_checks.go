@@ -161,11 +161,10 @@ func (w *writer) fitExisting(ctx context.Context, wv *writeVar, ev *encVar) erro
 		if ev.col == nil || ev.col.dt.kind != 'b' || !numeric(dtypeOf(t)) {
 			return fmt.Errorf("%w: the array holds %s, and the values are written as %s", errUnsupported, NumPyType(t), NumPyType(wv.nd.DataType))
 		}
-		c, err := ev.col.astype(dtypeOf(t))
-		if err != nil {
+		if err := ev.change(func(c *column) error { return c.castTo(c, dtypeOf(t)) }); err != nil {
 			return err
 		}
-		if wv.nd, err = c.ndarray(wv.nd.Shape); err != nil {
+		if wv.nd, err = ev.ndarray(); err != nil {
 			return err
 		}
 	}
@@ -176,20 +175,30 @@ func (w *writer) fitExisting(ctx context.Context, wv *writeVar, ev *encVar) erro
 	return tryCodecs(ctx, arr, wv)
 }
 
-// trialStore reads the chunks of an existing array, which a write can
-// cover in part, and keeps what is written in memory.
+// trialStore keeps metadata documents in memory and drops chunks, to try a
+// write on. The chunks of an existing array, which a write can cover in
+// part, it reads from store.
 type trialStore struct {
 	*zarr.MemoryStore
-	store zarr.Store
+	store zarr.Store // nil for a new array
 }
 
 func (s trialStore) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	if s.store == nil {
+		return s.MemoryStore.Get(ctx, key, r)
+	}
 	return s.store.Get(ctx, key, r)
 }
 
+func (s trialStore) Set(ctx context.Context, key string, value []byte) error {
+	if !isDocument(key) {
+		return nil
+	}
+	return s.MemoryStore.Set(ctx, key, value)
+}
+
 // tryCodecs writes the values of wv to arr, which is their array as the
-// write leaves it but keeps its chunks in memory, if its codecs could
-// refuse them.
+// write leaves it but in a trialStore, if its codecs could refuse them.
 func tryCodecs(ctx context.Context, arr *zarr.Array, wv *writeVar) error {
 	m := arr.Metadata()
 	codecs := append(m.Codecs[:len(m.Codecs):len(m.Codecs)], m.Filters...)
