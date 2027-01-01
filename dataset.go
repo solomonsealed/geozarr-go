@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 	"sort"
 	"strings"
@@ -34,6 +35,8 @@ type Dataset struct {
 	Coords, DataVars []string
 
 	src Source
+	// group is the group in the store, nil for a source that has no store.
+	group *zarr.Group
 	// indexes holds the indexes read, or being read, by dimension.
 	indexMu sync.Mutex
 	indexes map[string]*indexLoad
@@ -41,6 +44,9 @@ type Dataset struct {
 	// properties the dataset's arrays also inherit (a multiscales level's
 	// layout entry and multiscales group), nearest first.
 	parentAttrs []map[string]any
+	// source locates the dataset if it is a level of a multiscales layout
+	// that only gives it relative to other levels.
+	source *levelSource
 }
 
 // A Variable is one array of a dataset.
@@ -78,10 +84,16 @@ func (v *Variable) Decoder() *Decoder { return v.decoder }
 // it accepts slices with negative steps, as xarray does.
 func (v *Variable) Read(ctx context.Context, sel ...zarr.DimSelector) (*Data, error) {
 	sel = append([]zarr.DimSelector(nil), sel...)
+	dim := 0 // the dimension s selects from
 	for i, s := range sel {
-		if sl, ok := s.(zarr.SliceSelector); ok && sl.Step < 0 && i < len(v.Shape) {
-			sel[i] = zarr.Indices(sliceIndices(sl, int64(v.Shape[i]))...)
+		if s == zarr.Ellipsis {
+			dim = len(v.Shape) - len(sel[i+1:]) // what follows is for the last ones
+			continue
 		}
+		if sl, ok := s.(zarr.SliceSelector); ok && sl.Step < 0 && dim >= 0 && dim < len(v.Shape) {
+			sel[i] = zarr.Indices(sliceIndices(sl, int64(v.Shape[dim]))...)
+		}
+		dim++
 	}
 	nd, err := v.Array.Get(ctx, sel...)
 	if err != nil {
@@ -131,13 +143,25 @@ func (ds *Dataset) Source() Source { return ds.src }
 // Open reads the group at path as a dataset. As with xarray, Zarr v3
 // arrays name their dimensions in dimension_names, Zarr v2 arrays in their
 // _ARRAY_DIMENSIONS attribute; Zarr v2 fill values mask data like
-// _FillValue, while for Zarr v3 only a _FillValue attribute does.
+// _FillValue, while for Zarr v3 only a _FillValue attribute does. A fill
+// value that cannot be decoded is an error of reading its variable only.
 func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
-	g, err := src.Group(ctx, path)
+	return open(ctx, src, path, "")
+}
+
+// open is Open for a writer that appends along the dimension growing. The
+// arrays may disagree on its length, of which Dims then has the smallest.
+func open(ctx context.Context, src Source, path, growing string) (*Dataset, error) {
+	g, err := listGroup(ctx, src, path)
 	if err != nil {
 		return nil, err
 	}
-	ds := &Dataset{Path: path, ZarrFormat: g.ZarrFormat, Attributes: map[string]any{}, Dims: map[string]uint64{}, Variables: map[string]*Variable{}, src: src}
+	return openListed(ctx, src, path, growing, g)
+}
+
+// openListed is open for a group that src has listed.
+func openListed(ctx context.Context, src Source, path, growing string, g *listing) (*Dataset, error) {
+	ds := &Dataset{group: g.group, Path: path, ZarrFormat: g.ZarrFormat, Attributes: map[string]any{}, Dims: map[string]uint64{}, Variables: map[string]*Variable{}, src: src}
 	attrs, err := normalizeObject(g.Attributes)
 	if err != nil {
 		return nil, err
@@ -149,15 +173,18 @@ func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
 	}
 
 	type raw struct {
-		arr   *zarr.Array
-		dims  []string
-		attrs map[string]any
+		arr     *zarr.Array
+		dims    []string
+		attrs   map[string]any
+		badFill error // why the _FillValue cannot be decoded
 	}
 	raws := map[string]*raw{}
 	for _, name := range g.Arrays {
-		arr, err := src.OpenArray(ctx, joinPath(path, name))
-		if err != nil {
-			return nil, err
+		arr := g.arrays[name]
+		if arr == nil {
+			if arr, err = src.OpenArray(ctx, joinPath(path, name)); err != nil {
+				return nil, err
+			}
 		}
 		dims, attrs, err := dimsAndAttributes(arr)
 		if err != nil {
@@ -166,10 +193,15 @@ func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
 		for i, d := range dims {
 			size := arr.Shape()[i]
 			if s, ok := ds.Dims[d]; ok && s != size {
-				return nil, fmt.Errorf("geozarr: found conflicting lengths for dimension %s (%d != %d)", d, size, s)
+				if growing == "" || d != growing {
+					return nil, fmt.Errorf("geozarr: found conflicting lengths for dimension %s (%d != %d)", d, size, s)
+				}
+				size = min(size, s)
 			}
 			ds.Dims[d] = size
 		}
+		r := &raw{arr: arr, dims: dims, attrs: attrs}
+		raws[name] = r
 		if g.ZarrFormat == 2 {
 			// Zarr's fill_value masks values, like a _FillValue.
 			if fv := arr.Metadata().FillValue; fv != nil && string(fv) != "null" {
@@ -178,11 +210,13 @@ func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
 				}
 			}
 		} else if v, ok := attrs["_FillValue"]; ok {
-			if attrs["_FillValue"], err = decodeFillValue(v, arr.DataType()); err != nil {
-				return nil, fmt.Errorf("geozarr: variable %q: %w", name, err)
+			fill, err := decodeFillValue(v, arr.DataType())
+			if err != nil {
+				r.badFill = err // for Read, so that the dataset opens
+			} else {
+				attrs["_FillValue"] = fill
 			}
 		}
-		raws[name] = &raw{arr, dims, attrs}
 	}
 
 	// Time bounds take their units and calendar from their time variable.
@@ -215,6 +249,7 @@ func Open(ctx context.Context, src Source, path string) (*Dataset, error) {
 		if err != nil {
 			return nil, err
 		}
+		dec.badFill = r.badFill
 		v := &Variable{Name: name, Dims: r.dims, Shape: r.arr.Shape(), Array: r.arr, decoder: dec, Attributes: dec.Attributes(), Encoding: dec.Encoding()}
 		if c, ok := v.Attributes["coordinates"]; ok {
 			s, isStr := c.(string)
@@ -303,20 +338,38 @@ func dimsAndAttributes(arr *zarr.Array) ([]string, map[string]any, error) {
 }
 
 // decodeFillValue decodes a Zarr v3 _FillValue attribute as xarray's
-// FillValueCoder does: floats are base64 of little-endian float64 bytes.
+// FillValueCoder does: floats are base64 of little-endian float64 bytes, and
+// complex numbers two such floats.
 func decodeFillValue(v any, dt zarr.DataType) (any, error) {
 	t := dtypeOf(dt)
-	switch t.kind {
-	case 'f':
+	float := func(v any) (float64, error) {
 		s, ok := v.(string)
 		if !ok {
-			return nil, fmt.Errorf("failed to decode _FillValue: expected str or bytes for dtype %s, got %s", t, pyTypeName(v))
+			return 0, fmt.Errorf("failed to decode _FillValue: expected str or bytes for dtype %s, got %s", t, pyTypeName(v))
 		}
 		b, err := base64.StdEncoding.DecodeString(s)
 		if err != nil || len(b) != 8 {
-			return nil, fmt.Errorf("failed to decode _FillValue %q", s)
+			return 0, fmt.Errorf("failed to decode _FillValue %q", s)
 		}
 		return math.Float64frombits(binary.LittleEndian.Uint64(b)), nil
+	}
+	switch t.kind {
+	case 'f':
+		return float(v)
+	case 'c':
+		parts, ok := v.([]any)
+		if !ok || len(parts) != 2 {
+			return nil, fmt.Errorf("failed to decode _FillValue: expected a 2-element list for dtype %s, got %s", t, pyTypeName(v))
+		}
+		re, err := float(parts[0])
+		if err != nil {
+			return nil, err
+		}
+		im, err := float(parts[1])
+		if err != nil {
+			return nil, err
+		}
+		return zarr.FromSlice([]uint64{}, []complex128{complex(re, im)})
 	case 'b':
 		return pyTruth(v), nil
 	case 'i', 'u':
@@ -328,7 +381,8 @@ func decodeFillValue(v any, dt zarr.DataType) (any, error) {
 			if math.IsNaN(f) || math.IsInf(f, 0) {
 				return nil, fmt.Errorf("failed to decode _FillValue %v", v)
 			}
-			return normalize(castInt64(math.Trunc(f)))
+			n, _ := new(big.Float).SetFloat64(f).Int(nil)
+			return exactInt(n), nil
 		case v == true:
 			return int64(1), nil
 		case v == false:

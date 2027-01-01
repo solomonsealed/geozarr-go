@@ -207,13 +207,15 @@ def to_wire(a):
 
 def attr_value(v):
     """Attribute values: JSON, {"__np__": [dtype, value]} for a NumPy
-    scalar (zarr-python's fill_value), or {"__float__": "nan"} for the
-    Python floats JSON cannot hold."""
+    scalar (zarr-python's fill_value; [real, imaginary] if it is complex),
+    or {"__float__": "nan"} for the Python floats JSON cannot hold."""
     if isinstance(v, dict) and "__np__" in v:
         dt, x = v["__np__"]
         dt = np.dtype(dt)
         if dt.kind == "f" and isinstance(x, str):
             x = float(x)
+        if dt.kind == "c":
+            x = complex(*map(float, x))
         return dt.type(x)
     if isinstance(v, dict) and "__float__" in v:
         return float(v["__float__"])

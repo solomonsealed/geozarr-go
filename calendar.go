@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -301,14 +300,21 @@ var cftimeUnits = map[string]int64{
 	"common_years": 365 * usPerDay, "common_year": 365 * usPerDay, // noleap only
 }
 
-// cftime's ISO 8601 pattern, matched at the start of the string.
-var cftimeDate = regexp.MustCompile(`^(?P<year>[+-]?[0-9]+)(-(?P<month>[0-9]{1,2})(-(?P<day>[0-9]{1,2})` +
-	`(((?P<separator1>.)(?P<hour>[0-9]{1,2}):(?P<minute>[0-9]{1,2})(:(?P<second>[0-9]{1,2})(\.(?P<fraction>[0-9]+))?)?)?` +
-	`((?P<separator2>.?)(?P<timezone>Z|(([-+])([0-9]{2})((:([0-9]{2}))|([0-9]{2}))?)))?)?)?)?`)
+// cftimeDate is cftime's pattern for reference dates, and AM or PM, which
+// cftime ignores. It has the groups of refDateForms. cftime matches it at the
+// start of a date and drops what follows.
+var cftimeDate = regexp.MustCompile(`^([+-]?[0-9]+)-([0-9]{1,2})-([0-9]{1,2})` +
+	`(?:.([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:\.([0-9]+))?)?(?:\s*([AaPp])[Mm]\b)?)?` +
+	`(?:.?(Z|[-+][0-9]{2}(?::?[0-9]{2})?))?`)
+
+// droppedNumber matches text with the end of a number that cftime cut in
+// two, or with another number than zero. (J2000) has none.
+var droppedNumber = regexp.MustCompile(`^\d|(?:^[Tt]|\b)[\d:.]*[1-9]`)
 
 // cftimeUnitsAndBase parses CF time units ("days since 2000-01-01") as
 // cftime's num2date does: the unit's length in microseconds and the
-// reference date, in the calendar.
+// reference date, in the calendar. It refuses a date where cftime would drop
+// a time or an offset that parseRefDate does not know either.
 func cftimeUnitsAndBase(units, calendar string) (int64, Date, error) {
 	cal, err := normalizeCalendar(calendar)
 	if err != nil {
@@ -339,44 +345,27 @@ func cftimeUnitsAndBase(units, calendar string) (int64, Date, error) {
 		i := strings.IndexAny(rest, " \t\n\r\v\f")
 		rest = rest[i:]
 	}
-	m := cftimeDate.FindStringSubmatch(strings.TrimSpace(rest))
-	if m == nil || m[cftimeDate.SubexpIndex("month")] == "" || m[cftimeDate.SubexpIndex("day")] == "" {
-		return 0, Date{}, fmt.Errorf("geozarr: unable to parse date string %q", strings.TrimSpace(rest))
-	}
-	g := func(name string) int {
-		s := m[cftimeDate.SubexpIndex(name)]
-		n, _ := strconv.Atoi(s)
-		return n
-	}
-	year, err := strconv.Atoi(m[cftimeDate.SubexpIndex("year")])
-	if err != nil {
-		return 0, Date{}, err
-	}
-	frac := 0
-	if f := m[cftimeDate.SubexpIndex("fraction")]; f != "" {
-		v, _ := strconv.ParseFloat("0."+f, 64)
-		frac = int(v * 1e6)
+	ref := strings.TrimSpace(rest)
+	d, ok := parseRefDate(ref)
+	if !ok {
+		m := cftimeDate.FindStringSubmatch(ref)
+		if m == nil {
+			return 0, Date{}, fmt.Errorf("geozarr: unable to parse date string %q", ref)
+		}
+		if dropped := ref[len(m[0]):]; droppedNumber.MatchString(dropped) {
+			return 0, Date{}, fmt.Errorf("geozarr: unable to parse %q in date string %q", strings.TrimSpace(dropped), ref)
+		}
+		if d, ok = newRefDate(m[1:]); !ok {
+			return 0, Date{}, fmt.Errorf("geozarr: unable to parse date string %q", ref)
+		}
 	}
 	hz := yearZeroDefault(cal)
-	base := Date{Year: year, Month: g("month"), Day: g("day"), Hour: g("hour"), Minute: g("minute"), Second: g("second"), Microsecond: frac, Calendar: cal, HasYearZero: hz}
-	offset := 0 // minutes
-	if tz := m[cftimeDate.SubexpIndex("timezone")]; tz != "" && tz != "Z" {
-		sign := 1
-		if tz[0] == '-' {
-			sign = -1
-		}
-		digits := strings.ReplaceAll(tz[1:], ":", "")
-		h, _ := strconv.Atoi(digits[:2])
-		mins := 0
-		if len(digits) >= 4 {
-			mins, _ = strconv.Atoi(digits[2:4])
-		}
-		offset = sign * (h*60 + mins)
-	}
-	if cal == "tai" && (year < 1958 || offset != 0) {
+	base := Date{Year: d.year, Month: d.month, Day: d.day, Hour: d.hour, Minute: d.minute, Second: d.second, Calendar: cal, HasYearZero: hz}
+	base.Microsecond = int(float64(d.nanos) / 1e9 * 1e6) // cftime truncates the product: 0.0157 s are 15699 µs
+	if cal == "tai" && (d.year < 1958 || d.offset != 0) {
 		return 0, Date{}, fmt.Errorf("geozarr: the tai calendar needs a reference date of 1958-01-01T00:00:00 or later (with no utc offset)")
 	}
-	if year == 0 && !hz && (cal == "julian" || cal == "standard" || cal == "proleptic_gregorian") {
+	if d.year == 0 && !hz && (cal == "julian" || cal == "standard" || cal == "proleptic_gregorian") {
 		return 0, Date{}, fmt.Errorf("geozarr: zero not allowed as a reference year when has_year_zero=False")
 	}
 	if cal == "noleap" && base.Month == 2 && base.Day == 29 {
@@ -388,8 +377,8 @@ func cftimeUnitsAndBase(units, calendar string) (int64, Date, error) {
 	if err := base.valid(); err != nil {
 		return 0, Date{}, err
 	}
-	if offset != 0 {
-		base = base.addMicroseconds(-int64(offset) * 60e6)
+	if d.offset != 0 {
+		base = base.addMicroseconds(-int64(d.offset) * 60e6)
 	}
 	return factor, base, nil
 }

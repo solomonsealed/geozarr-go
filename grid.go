@@ -58,7 +58,9 @@ var (
 //   - The CRS is the CF grid mapping's (the coordinate grid_mapping names,
 //     "spatial_ref" by default: its spatial_ref or crs_wkt attribute, or
 //     its grid mapping parameters); otherwise proj:wkt2, proj:code or
-//     proj:projjson; otherwise a "crs" attribute.
+//     proj:projjson; otherwise a "crs" attribute. If none of them gives one,
+//     and the grid mapping has parameters that Go cannot read, that is an
+//     error, where rioxarray finds no CRS.
 //   - The stored transform is the grid mapping's GeoTransform; otherwise
 //     spatial:transform; otherwise a "transform" attribute.
 //
@@ -68,6 +70,10 @@ var (
 // finds them nowhere else. A GeoTransform that the coordinates contradict
 // does not count then: xarray does not update it when it slices, coarsens
 // or reverses a dataset.
+//
+// The arrays of a multiscales level that the layout only gives relative to
+// another level take from that level what they find nowhere else (see
+// Dataset.OpenLevel).
 //
 // The group's proj properties apply to an array that has none, and its
 // spatial properties to an array that does not set them, both if the
@@ -79,7 +85,8 @@ type Grid struct {
 	XDim, YDim string
 	// Width and Height are the lengths of XDim and YDim.
 	Width, Height int
-	// Stored is the transform stored with the variable, nil if none.
+	// Stored is the transform stored with the variable, or for a level of a
+	// pyramid, scaled from another level's. It is nil if there is none.
 	Stored *Affine
 
 	dims      []string
@@ -135,6 +142,12 @@ func (ds *Dataset) grid(ctx context.Context, v *Variable, parents []map[string]a
 	if g.YDim, g.XDim, err = ds.spatialDims(v, attrs, coordsOf); err != nil {
 		return nil, err
 	}
+	// What a level of a pyramid can take from the level it is derived from.
+	src := &Grid{}
+	if ds.source != nil {
+		src = ds.source.grid(ctx, v, g.YDim, g.XDim)
+		g.YDim, g.XDim = src.YDim, src.XDim
+	}
 	if g.XDim != "" {
 		g.Width = int(v.Shape[slices.Index(v.Dims, g.XDim)])
 		g.Height = int(v.Shape[slices.Index(v.Dims, g.YDim)])
@@ -179,18 +192,34 @@ func (ds *Dataset) grid(ctx context.Context, v *Variable, parents []map[string]a
 		}
 		g.addGeoTransform(last.Attributes)
 	}
+	if g.crs == nil && g.crsErr == nil {
+		g.crs, g.crsErr = src.crs, src.crsErr
+	}
+	if gm == nil {
+		gm = last
+	}
+	if g.crs == nil && g.crsErr == nil && gm != nil {
+		if name, _ := gm.Attributes["grid_mapping_name"].(string); name != "" {
+			_, g.crsErr = CRSFromCF(gm.Attributes) // why gridCRS found none in it
+		}
+	}
+	// The coordinates come first, but one value does not give a cell size.
+	if !g.coords || g.Width == 1 || g.Height == 1 {
+		g.addStored(src.Stored, src.storedErr)
+	}
 	return g, nil
 }
 
-// addGeoTransform makes the GeoTransform of gm, the attributes of a grid
-// mapping that is not a coordinate, the grid's stored transform if it has
-// none and its coordinates do not say otherwise.
+// addGeoTransform is addStored for the GeoTransform of gm, the attributes of
+// a grid mapping that is not a coordinate.
 func (g *Grid) addGeoTransform(gm map[string]any) {
-	if g.Stored != nil || g.storedErr != nil {
-		return
-	}
-	t, err := storedTransform(&Variable{Attributes: gm}, nil)
-	if g.coords && (t == nil || !g.agrees(*t)) {
+	g.addStored(storedTransform(&Variable{Attributes: gm}, nil))
+}
+
+// addStored makes t, or the error of reading it, the grid's stored transform
+// if it has none and its coordinates do not say otherwise.
+func (g *Grid) addStored(t *Affine, err error) {
+	if g.Stored != nil || g.storedErr != nil || g.coords && (t == nil || !g.agrees(*t)) {
 		return
 	}
 	g.Stored, g.storedErr = t, err

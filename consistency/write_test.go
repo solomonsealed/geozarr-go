@@ -51,6 +51,10 @@ func pyValue(v any) any {
 		return pyInt(x)
 	case int8, int16, int32, uint8, uint16, uint32, uint64:
 		return map[string]any{"__np__": []any{fmt.Sprintf("%T", x), num(fmt.Sprint(x))}}
+	case complex64:
+		return map[string]any{"__np__": []any{"complex64", []string{fmt.Sprint(real(x)), fmt.Sprint(imag(x))}}}
+	case complex128:
+		return map[string]any{"__np__": []any{"complex128", []string{fmt.Sprint(real(x)), fmt.Sprint(imag(x))}}}
 	case []any:
 		out := make([]any, len(x))
 		for i, e := range x {
@@ -1165,6 +1169,10 @@ func TestWriteCalendarNames(t *testing.T) {
 	}
 }
 
+// gdalReplaces are the built-in codes for which GDAL, and so rioxarray, writes
+// another CRS. WriteCRS stores the code's own (see gen_crs_meta.py).
+var gdalReplaces = []any{"EPSG:2163", "EPSG:3073", "EPSG:3454", "EPSG:3973", "EPSG:3974", "EPSG:3975", "EPSG:9311"}
+
 func TestWriteGeoreferencing(t *testing.T) {
 	o := pythonOracle(t)
 	g := writeGen{gen{newRand(seed(o, 12))}}
@@ -1189,6 +1197,11 @@ func TestWriteGeoreferencing(t *testing.T) {
 		}
 		if goErr != nil {
 			refused++
+			keepFailed(t, o, dir, failed)
+			continue
+		}
+		if slices.ContainsFunc(steps, func(s any) bool { return slices.Contains(gdalReplaces, s.(map[string]any)["crs"]) }) {
+			count("CRSs that GDAL replaces", 1)
 			keepFailed(t, o, dir, failed)
 			continue
 		}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand"
 	"reflect"
@@ -360,6 +361,194 @@ func TestScaleItems(t *testing.T) {
 	}
 }
 
+// scaledTIFF is a TIFF of two int16 pixels, 1000 and 1010, in each band, in
+// EPSG:32633, with more tags: []uint16, []float64 or a string.
+func scaledTIFF(bands int, tags map[uint16]any) []byte {
+	le := binary.LittleEndian
+	each := func(v uint16) []uint16 { return slices.Repeat([]uint16{v}, bands) }
+	all := map[uint16]any{256: []uint16{2}, 257: []uint16{1}, 258: each(16), 259: []uint16{1}, 262: []uint16{1}, 273: []uint16{8},
+		277: []uint16{uint16(bands)}, 278: []uint16{1}, 279: []uint16{uint16(4 * bands)}, 339: each(2)}
+	if bands > 1 {
+		all[338] = each(0)[1:]
+	}
+	maps.Copy(all, tags)
+	b := []byte("II*\x00\x00\x00\x00\x00")
+	for _, v := range []uint16{1000, 1010} {
+		b, _ = binary.Append(b, le, each(v))
+	}
+	le.PutUint32(b[4:], uint32(len(b)))
+	end := len(b) + 2 + 12*len(all) + 4
+	b = le.AppendUint16(b, uint16(len(all)))
+	var values []byte // of the tags that take more than 4 bytes
+	for _, id := range slices.Sorted(maps.Keys(all)) {
+		var kind, n int
+		switch v := all[id].(type) {
+		case []uint16:
+			kind, n = 3, len(v)
+		case []float64:
+			kind, n = 12, len(v)
+		case string:
+			kind, n, all[id] = 2, len(v), []byte(v)
+		}
+		b = le.AppendUint32(le.AppendUint16(le.AppendUint16(b, id), uint16(kind)), uint32(n))
+		data, _ := binary.Append(nil, le, all[id])
+		if len(data) > 4 {
+			b = le.AppendUint32(b, uint32(end+len(values)))
+			values = append(values, data...)
+			values = append(values, make([]byte, len(values)%2)...)
+		} else {
+			b = append(b, append(data, make([]byte, 4-len(data))...)...)
+		}
+	}
+	return append(le.AppendUint32(b, 0), values...)
+}
+
+// For one band with a vertical CRS, GDAL stores the scale and the offset in
+// the Z values of the location tags. What GDAL 3.13.4 reads from each of these
+// files is wanted, but where a case says otherwise.
+func TestVerticalScale(t *testing.T) {
+	const items = `<GDALMetadata><Item name="OFFSET" sample="0" role="offset">9</Item><Item name="SCALE" sample="0" role="scale">0.3</Item>` +
+		`<Item name="OFFSET" sample="1" role="offset">9</Item><Item name="SCALE" sample="1" role="scale">0.3</Item></GDALMetadata>` + "\x00"
+	compound := []uint16{1, 1, 1, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32633, 4096, 0, 1, 5709}
+	horizontal := append([]uint16{1, 1, 1, 3}, compound[4:16]...)
+	version1 := append([]uint16{1, 1, 0}, compound[3:]...)
+	datum := append([]uint16{1, 1, 1, 5}, append(slices.Clone(compound[4:16]), 4098, 0, 1, 5109, 4099, 0, 1, 9001)...)
+	z := func(scale float64) []float64 { return []float64{10, 10, scale} }
+	at := func(k, z float64) []float64 { return []float64{0, 0, k, 500000, 5000000, z} }
+	for _, c := range []struct {
+		name          string
+		bands         int
+		keys          []uint16
+		pixel, tie    []float64
+		items         string
+		scale, offset any // nil: none, and the values stay integers
+	}{
+		{"as GDAL writes it", 1, compound, z(0.1), at(0, 5), "", 0.1, 5.0},
+		{"offset only", 1, compound, z(1), at(0, 5), "", 1.0, 5.0},
+		{"scale only", 1, compound, z(0.1), at(0, 0), "", 0.1, 0.0},
+		{"neither", 1, compound, z(1), at(0, 0), "", nil, nil},
+		{"raster value 2 at the tiepoint", 1, compound, z(0.1), at(2, 5), "", 0.1, 4.8},
+		{"vertical datum and unit", 1, datum, z(0.1), at(0, 5), "", 0.1, 5.0},
+		{"tags and items", 1, compound, z(0.1), at(0, 5), items, 0.1, 5.0},
+		{"items", 1, compound, z(0), at(0, 0), items, 0.3, 9.0},
+		{"two bands", 2, compound, z(0.1), at(0, 5), items, 0.3, 9.0},
+		{"no vertical CRS", 1, horizontal, z(0.1), at(0, 5), "", nil, nil},
+		{"GeoTIFF 1.0", 1, version1, z(0.1), at(0, 5), "", nil, nil},
+		// GDAL reads a scale of 0 and not a number, which leave no value.
+		{"scale of 0", 1, compound, z(0), at(0, 5), "", nil, nil},
+		{"not a number", 1, compound, z(math.NaN()), at(0, 5), "", nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			tags := map[uint16]any{geotiff.TagGeoKeyDirectory: c.keys, geotiff.TagModelPixelScale: c.pixel, geotiff.TagModelTiepoint: c.tie}
+			if c.items != "" {
+				tags[geotiff.TagGDALMetadata] = c.items
+			}
+			st := zarr.NewMemoryStore()
+			if err := st.Set(ctx, "a.tif", scaledTIFF(c.bands, tags)); err != nil {
+				t.Fatal(err)
+			}
+			ds, err := Open(ctx, st, "a.tif", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := ds.Variable(DataName)
+			scale, offset := v.Encoding["scale_factor"], v.Encoding["add_offset"]
+			if fmt.Sprint(scale, offset) != fmt.Sprint(c.scale, c.offset) {
+				t.Errorf("scale %v and offset %v, want %v and %v", scale, offset, c.scale, c.offset)
+			}
+			want, dtype := []float64{1000, 1010}, "int16"
+			if c.scale != nil {
+				dtype = "float64"
+				for i := range want {
+					want[i] = want[i]*c.scale.(float64) + c.offset.(float64)
+				}
+			}
+			d, err := v.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.Float64s()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.DataType() != dtype || math.Abs(got[0]-want[0]) > 1e-9 || math.Abs(got[1]-want[1]) > 1e-9 {
+				t.Errorf("%s values %v, want %s %v", v.DataType(), got[:2], dtype, want)
+			}
+		})
+	}
+}
+
+// Tiepoints that give no transform are ground control points, and the CRS of
+// the file is theirs. The pixels have none: their numbers would pass for
+// coordinates. rasterio 1.5.2 finds a CRS in the same files.
+func TestControlPoints(t *testing.T) {
+	utm33 := []uint16{1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32633}
+	// Projection method 5, which Open refuses for the CRS of pixels.
+	unknown := []uint16{1, 1, 0, 5, 1024, 0, 1, 1, 1025, 0, 1, 1, 2048, 0, 1, 4326, 3072, 0, 1, 32767, 3075, 0, 1, 5}
+	points := []float64{0, 0, 0, 500000, 5000000, 0, 2, 0, 0, 500020, 5000001, 0, 0, 1, 0, 499999, 4999990, 0}
+	scale := []float64{10, 10, 0}
+	for _, c := range []struct {
+		name          string
+		keys          []uint16
+		scale, points []float64
+		crs           string
+	}{
+		{"three points", utm33, nil, points, ""},
+		{"one point", utm33, nil, points[:6], ""},
+		{"points and a scale of 0", utm33, []float64{0, 0, 0}, points, ""},
+		{"points in a CRS that cannot be read", unknown, nil, points, ""},
+		{"a tiepoint and a scale", utm33, scale, points[:6], "EPSG:32633"},
+		{"tiepoints and a scale", utm33, scale, points, "EPSG:32633"},
+		{"half a tiepoint", utm33, nil, points[:3], "EPSG:32633"},
+		{"no tiepoint", utm33, nil, nil, "EPSG:32633"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			tags := map[uint16]any{geotiff.TagGeoKeyDirectory: c.keys}
+			if c.scale != nil {
+				tags[geotiff.TagModelPixelScale] = c.scale
+			}
+			if c.points != nil {
+				tags[geotiff.TagModelTiepoint] = c.points
+			}
+			st := zarr.NewMemoryStore()
+			if err := st.Set(ctx, "a.tif", scaledTIFF(1, tags)); err != nil {
+				t.Fatal(err)
+			}
+			ds, err := Open(ctx, st, "a.tif", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := ds.Grid(ctx, DataName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			crs, err := g.CRS()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if crs != nil {
+				got = crs.Code
+			}
+			if got != c.crs {
+				t.Errorf("CRS %q, want %q", got, c.crs)
+			}
+			if c.crs != "" {
+				return
+			}
+			box, err := geozarr.CRSFromCode("EPSG:32633")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w, err := g.ClipBox(0, 0, 2, 1, &geozarr.ClipOptions{CRS: box, AllowOneDimensional: true}); !errors.Is(err, geozarr.ErrMissingCRS) {
+				t.Errorf("ClipBox of a box in EPSG:32633: %v, %v", w, err)
+			}
+		})
+	}
+}
+
 func TestParseTag(t *testing.T) {
 	for _, c := range []struct {
 		key, value, wantKey string
@@ -422,6 +611,25 @@ func TestFillValue(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s nodata %q: %#v, want %#v", c.dtype, c.text, got, c.want)
+		}
+	}
+}
+
+// An empty GDAL_NODATA tag is no nodata value. rasterio 1.5.2 (GDAL 3.12.2)
+// reads the same values from these files, and None from the empty ones.
+func TestNoDataTag(t *testing.T) {
+	ctx := context.Background()
+	for text, want := range map[string]string{"\x00": "<nil>", "": "<nil>", "\x00\x00\x00\x00\x00\x00": "<nil>", " \x00": "0", "none\x00": "0", "0\x00": "0", "1000\x00": "1000"} {
+		st := zarr.NewMemoryStore()
+		if err := st.Set(ctx, "a.tif", scaledTIFF(1, map[uint16]any{geotiff.TagGDALNoData: text})); err != nil {
+			t.Fatal(err)
+		}
+		ds, err := Open(ctx, st, "a.tif", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(ds.Variable(DataName).Encoding["_FillValue"]); got != want {
+			t.Errorf("GDAL_NODATA %q: _FillValue %s, want %s", text, got, want)
 		}
 	}
 }

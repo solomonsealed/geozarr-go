@@ -78,43 +78,23 @@ func timestampOf(v int64, unit string) timestamp {
 // parseTimestamp parses a reference date as pd.Timestamp does, converting
 // an offset to UTC.
 func parseTimestamp(s string) (timestamp, bool) {
-	m := isoDate.FindStringSubmatch(strings.TrimSpace(s))
-	if m == nil {
+	d, ok := parseRefDate(s)
+	if !ok {
 		return timestamp{}, false
 	}
-	num := func(s string) int64 {
-		n, _ := strconv.ParseInt(s, 10, 64)
-		return n
-	}
-	year, month, day := num(m[1]), num(m[2]), num(m[3])
-	hour, minute, sec := num(m[4]), num(m[5]), num(m[6])
-	if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > int64(monthDays[b2i(gregorianLeap(year))][month-1]) || hour > 23 || minute > 59 || sec > 59 {
+	sec, ok := d.unix()
+	if !ok {
 		return timestamp{}, false
 	}
-	var frac int64
-	if f := m[7]; f != "" {
-		if len(f) > 9 {
-			f = f[:9]
+	t := timestamp{sec: sec, ns: int64(d.nanos)}
+	if d.hasOffset {
+		sign, offset := '+', d.offset
+		if offset < 0 {
+			sign, offset = '-', -offset
 		}
-		frac = num(f + strings.Repeat("0", 9-len(f)))
+		t.tz = fmt.Sprintf("%c%02d:%02d", sign, offset/60, offset%60)
 	}
-	var offset int64
-	tz := ""
-	if t := m[8]; t != "" && t != "Z" && t != "UTC" {
-		digits := strings.ReplaceAll(t[1:], ":", "")
-		offset = num(digits[:2]) * 60
-		if len(digits) == 4 {
-			offset += num(digits[2:])
-		}
-		if t[0] == '-' {
-			offset = -offset
-		}
-		tz = fmt.Sprintf("%c%02d:%02d", t[0], num(digits[:2]), num(digits[2:]+"00"[:4-len(digits)]))
-	} else if t == "Z" || t == "UTC" {
-		tz = "+00:00"
-	}
-	days := gregorianDay(year, int(month), int(day)) - gregorianDay(1970, 1, 1)
-	return timestamp{sec: days*86400 + hour*3600 + minute*60 + sec - offset*60, ns: frac, tz: tz}.coarsest(), true
+	return t.coarsest(), true
 }
 
 // civil returns the date and time of t (in its own offset, if any).

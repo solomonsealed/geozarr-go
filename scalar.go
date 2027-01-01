@@ -127,7 +127,9 @@ func ravel(v any) ([]scalar, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.weak = false // np.ravel makes NumPy scalars of Python ones
+	// np.ravel makes NumPy scalars of Python ones, but for an integer beyond
+	// 64 bits, such as 100000000000000000000 for 1e20.
+	s.weak = s.dt == dtObject
 	return []scalar{s}, nil
 }
 
@@ -247,6 +249,14 @@ func (s scalar) float() float64 {
 		return real(s.c)
 	}
 	return s.f
+}
+
+// complex returns s as a complex128 (Python's complex(s)).
+func (s scalar) complex() complex128 {
+	if s.dt.kind == 'c' {
+		return s.c
+	}
+	return complex(s.float(), 0)
 }
 
 // bigInt returns an integer or bool scalar as a big.Int.

@@ -125,7 +125,9 @@ fixed integer and exactly representable floating-point samples. The answers
 of `TestGrids` for grid mappings that are not coordinates were also recorded
 there: transforms and bounds are Python's own arithmetic, the same on every
 platform, and points are compared with a tolerance. So were those of
-`TestWriteCalendarNames`, whose times are whole and quarter days.
+`TestWriteCalendarNames`, whose times are whole and quarter days, of
+`TestReferenceDates`, whose times are whole seconds, and of
+`TestWriteFillValues`, whose values need no rounding.
 
 ## What is covered
 
@@ -145,6 +147,8 @@ platform, and points are compared with a tolerance. So were those of
 | `TestWriteV2Compressors` | Zarr v2 writes through xarray and Go, including partial edge chunks. BZ2 at levels 1 and 9 must produce identical chunk bytes. LZMA in XZ and LZMA Alone format must decode to the same values. xarray also opens the Go-written dataset. |
 | `TestWriteAppend` | Appending along a dimension and writing regions (modes `a`, `a-`, `r+`) to stores written before, step by step. |
 | `TestWriteCalendarNames` | Writing and appending times with the names of calendars that the two tests above leave out: `gregorian`, `365_day`, `366_day`, and names in capitals, in the encoding and in the dates. |
+| `TestReferenceDates` | Writing and appending times in units that spell the reference date in ways the generated units leave out: offsets such as `-6:00` and `-6`, `AM` and `PM`, a comma after the date, slashes, dates and times without separators or without a day, and text that cftime ignores. |
+| `TestWriteFillValues` | Writing and appending to variables with fill values the generated encodings leave out: integers that `int64` or `float64` cannot hold, such as netCDF's defaults for `int64` and `uint64`, infinities, and complex numbers. |
 | `TestWriteGeoreferencing` | rioxarray's `write_crs` and `write_transform` (the CF convention and `Convention.ZARR`, named grid mappings) on random datasets, with built-in codes and CF grid mappings of every kind, then `to_zarr`. |
 | `TestWritePyramids` | Multiscales pyramids of random datasets (floats over many magnitudes with NaN and infinities, every integer type, regular, irregular and integer coordinates, extra dimensions), `nearest` and `average`, factors 2 to 12, with random georeferencing: levels as xarray's `coarsen` computes them, the group's attributes as zarr-cm inserts them, written with `to_zarr`. |
 | `TestWriteIcechunk` | Datasets and pyramids written to new Icechunk repositories and committed, by `icechunksrc` and by `icechunk.xarray.to_icechunk`: the same nodes, chunks and values. icechunk-python also reads Go's repository, and finds what it finds in its own. |
@@ -176,6 +180,13 @@ them, and each place is commented in the tests:
   coarsens or reverses a dataset, and rioxarray's `resolution()` is then the
   old one. The oracle adds the grid mapping to the coordinates by the same
   rule (`with_grid_mapping`).
+- **Go says why it cannot read a grid mapping.** If pyproj cannot read one,
+  because a parameter is missing for example, rioxarray finds no CRS. Go
+  returns the reason from `Grid.CRS`, and from `ClipBox` for a box in another
+  CRS, unless something else gives the CRS. It also cannot read some that
+  pyproj reads, such as `azimuthal_equidistant`, and "no CRS" would be wrong
+  for them. The generated grid mappings can all be read;
+  `TestUnreadableGridMapping` in `grid_mapping_test.go` covers the others.
 - **rioxarray's `clip_box` ends by writing the CRS and CF metadata to the
   clipped array**. This fails for arrays without a CRS (`MissingCRS`) or
   without coordinates (`KeyError`), whatever the window. The oracle skips
@@ -183,6 +194,15 @@ them, and each place is commented in the tests:
 - **PROJ writes an EPSG parameter name into its own ESRI WKT of EPSG:3410
   and ignores it reading it back**, so pyproj projects that form with a
   standard parallel of 0 instead of 30. Go reads what the WKT says.
+- **Go reads more from the names in a CF grid mapping.** Where only
+  `horizontal_datum_name` or `geographic_crs_name` tells the ellipsoid, both
+  look it up in PROJ's database. pyproj finds a datum only if it is spelled
+  as there, and takes WGS 84 for others, such as `NAD_1927`. It also takes
+  WGS 84, whatever the `geographic_crs_name` is, if the prime meridian is
+  given. Go ignores case and punctuation, and uses the name in both cases. It
+  also keeps reading longitudes and latitudes with a `geographic_crs_name`
+  that neither finds, which pyproj refuses. The generated grid mappings have
+  no names; `TestCFNames` in `crs_names_test.go` covers them.
 - **Outside their domain, PROJ inverts some projections to NaN rather than
   failing**, and GDAL lets the NaN into transformed bounds. Go leaves those
   points out. `TestTransformBounds` skips boxes GDAL bounds with NaN.
@@ -229,6 +249,36 @@ them, and each place is commented in the tests:
   new variable longer or shorter than its dimension. xarray writes these,
   and then neither xarray nor Go opens the dataset. The generated writes
   keep every dimension's length, so none reaches this.
+- **Go stores the values of an append before it lengthens the arrays.**
+  xarray lengthens each array before it writes its values. Until the last
+  variable, and after a failure, the arrays can have different lengths, and
+  neither xarray nor Go opens the dataset then without its consolidated
+  metadata, which xarray drops from a Zarr v3 group before it writes the
+  first variable. Go stores the values of all variables beyond the old
+  length, and then the metadata. In the end the stores are the same, which
+  is what `TestWriteAppend` compares; `append_test.go` covers what readers
+  find before, and after a failure.
+- **Go opens a dataset whose fill values it cannot decode.** xarray refuses
+  the whole dataset for one Zarr v3 `_FillValue` that it does not expect,
+  such as the number `-9999.0` for floats, which it stores as base64, or any
+  value for strings and dates. Go returns the error when that variable is
+  read, and refuses writes to it. The comparisons read every variable, so
+  they find both refusing (`numeric_fill_attribute` in `TestDatasets`);
+  `undecodable_test.go` covers the rest.
+- **Go reads the whole reference date of time units, or refuses it.** cftime
+  reads the beginning and ignores the rest, and xarray leaves it the dates
+  that pandas refuses and those of the calendars `datetime64` does not
+  have. So xarray reads `2000-01-01 00:00 -6:00` without the offset in
+  `noleap` (although it counts from it when it writes or appends), and in
+  every calendar `+530` as 53 hours, `2000-01-01 6` as midnight and
+  `2000-01-01+05:30` as 5:30. pandas takes the `5:30` of
+  `2000-01-01 00:00 5:30` for the time of day. Go reads offsets of one to
+  four digits, with a sign or without, as the CF conventions (section
+  4.4.1) define them, in every calendar. It refuses a date with a number
+  that has no clear meaning, as in `UTC+6`, which pandas reads as six hours
+  west of UTC, and in `01-02-2000`. `TestReferenceDates` compares what is
+  written in `noleap`, but not what is read back from units in such a form;
+  `reference_dates_test.go` covers the rest.
 - **xarray writes datetime64 values with NaT in units since a date before
   1678, and cannot read them back**: decoding fills NaT with the
   reference date, which `datetime64[ns]` cannot hold. Go writes the same
@@ -285,6 +335,21 @@ them, and each place is commented in the tests:
   scalar coordinates and grid mappings. The generated datasets have no
   variables of the generated names but scalar coordinates, so none
   reaches this.
+- **Go stores the CRS of seven codes that GDAL replaces.** For EPSG:2163,
+  3073, 3454, 3973, 3974 and 3975, which are deprecated, GDAL writes the
+  code that came after them, and for EPSG:9311 a WKT1 without its spherical
+  method. rasterio computes with the same CRS, so rioxarray's data and text
+  fit each other. Go computes with the code's own CRS, as PROJ does, and
+  stores pyproj's WKT2 of it. `TestWriteGeoreferencing` leaves these codes
+  out; `TestStoredCRSPlace` in `crs_meta_test.go` covers them.
+- **Go gives the pixels of a GeoTIFF no CRS if only ground control points
+  locate them.** rioxarray gives them the CRS of the points, with the
+  identity transform, and the points in an attribute that Go does not read.
+  `rio.clip_box` then takes longitudes for pixel numbers. rasterio and GDAL
+  keep that CRS apart from the image's, which has none. Go also has `x` and
+  `y` of such a file, the positions of the pixels, which rioxarray leaves
+  out. No file of `TestCOG` has such points; `TestControlPoints` in
+  `cogsrc_test.go` covers them.
 - **Go refuses a chunks encoding other than ints.** xarray turns
   `encoding["chunks"]` into a tuple and ignores it if its length is not the
   variable's number of dimensions, as Go does for a list of ints. It
@@ -308,6 +373,7 @@ Requests and answers are JSON objects, one per line. Arrays travel as
 `{"strings": [...]}`, or, for cftime dates, as
 `{"dates": [[y, m, d, H, M, S, µs], ...], "calendar", "has_year_zero"}`.
 Floats JSON cannot hold travel as `{"__float__": "nan"}`, NumPy scalars as
-`{"__np__": [dtype, value]}`, and labels as `{"__datetime__": ...}`,
-`{"__timedelta__": ns}` or `{"__slice__": [start, stop, step]}`. Python's
-`NaN` and `Infinity` tokens in answers are read as strings.
+`{"__np__": [dtype, value]}` (`[real, imaginary]` for complex ones), and
+labels as `{"__datetime__": ...}`, `{"__timedelta__": ns}` or
+`{"__slice__": [start, stop, step]}`. Python's `NaN` and `Infinity` tokens
+in answers are read as strings.

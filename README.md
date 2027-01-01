@@ -294,6 +294,8 @@ fmt.Println(heights.Shape)
 - NCZarr's hidden attributes are dropped.
 - Dimension sizes that conflict, or arrays without dimension names, are
   refused as xarray refuses them.
+- A fill value that cannot be decoded is an error of reading its variable,
+  where xarray can refuse the whole dataset.
 
 Each variable's `Read` and `ReadRegion` decode values as
 `decode_cf_variable` does:
@@ -303,7 +305,8 @@ Each variable's `Read` and `ReadRegion` decode values as
 - times with pandas' nanosecond rules, or cftime's in the `standard`,
   `proleptic_gregorian`, `julian`, `noleap`, `all_leap`, `360_day` and
   `tai` calendars (returned as `Date` values when they do not fit
-  `datetime64[ns]`);
+  `datetime64[ns]`), counted from a reference date with any offset the CF
+  conventions allow (`hours since 2000-01-01 00:00 -6:00`);
 - timedeltas and booleans.
 
 `Sel` looks labels up as `Dataset.sel` does through pandas indexes:
@@ -352,7 +355,9 @@ mappings, the proj and spatial conventions, rioxarray's attributes,
 - PROJJSON;
 - a PROJ string.
 
-`CRSFromCF` reads a CF grid mapping as pyproj's `CRS.from_cf` does.
+`CRSFromCF` reads a CF grid mapping as pyproj's `CRS.from_cf` does. If it only
+names its datum or its geographic CRS, the ellipsoid is that of the name in
+PROJ's database.
 
 Built-in codes:
 
@@ -415,7 +420,8 @@ are its parts.
 
 - spatial dimensions by name, by CF attributes or by `spatial:dimensions`;
 - the CRS from a CF grid mapping, from `proj:wkt2`, `proj:code` or
-  `proj:projjson`, or from a `crs` attribute;
+  `proj:projjson`, or from a `crs` attribute, and an error if there is only
+  a grid mapping that Go cannot read;
 - the transform from `GeoTransform`, `spatial:transform` or coordinates.
 
 GeoZarr's rules apply on top: arrays inherit their group's proj and spatial
@@ -440,6 +446,11 @@ point, as rasterio does.
 `Dataset.OpenLevel` opens a level's group, or the group of an array asset.
 The level's arrays inherit the georeferencing the layout gives it: the
 multiscales group's CRS and dimensions, and the level's `spatial:transform`.
+If the layout has no `spatial:transform` for the level, but only a `scale`
+and the level it is `derived_from`, as GDAL writes overviews, the arrays take
+the dimensions, CRS and scaled transform they lack from that level. A level
+that the group's consolidated metadata lists opens without a request, as it
+was when its source opened the group.
 
 `Multiscales.LevelFor` picks the coarsest level whose cells are no larger
 than a resolution. Cell sizes come from each level's transform, or from
@@ -452,8 +463,8 @@ scales composed along `derived_from`.
 [geotiff-go](https://github.com/solomonsealed/geotiff-go) reading the file:
 
 - the pixels as `band_data`, `(band, y, x)` or `(y, x)` for one band, in
-  chunks that are the file's tiles, so a read fetches only the tiles it
-  touches;
+  chunks that are the file's tiles or strips, so a read fetches only those
+  it touches, and small strips together;
 - nodata, scale and offset as `_FillValue`, `scale_factor` and
   `add_offset`, which `Read` applies as xarray does; GDAL's metadata items,
   band descriptions and units as rioxarray's attributes;
@@ -493,6 +504,11 @@ Where `to_zarr` can leave a store that no longer reads back as it should,
   group replaced or half written);
 - it refuses a write that would leave a dimension with two lengths, such
   as an append that leaves out a variable with the appended dimension;
+- it stores the values of an append before the metadata with the new
+  length, so readers find the old length meanwhile, and an append that
+  fails can be repeated (`to_zarr` lengthens one array after another, each
+  before its values, and a dataset with arrays of different lengths does
+  not open);
 - it refuses times that an existing variable cannot hold in its units and
   data type, such as an hour in whole `days since` a date (`to_zarr` stores
   the number of hours there, which reads as days);
@@ -506,7 +522,9 @@ rioxarray's `write_crs` and `write_transform` do: in a CF grid mapping
 variable (`crs_wkt`, `spatial_ref`, the CF parameters and `GeoTransform`),
 or with `GeoOptions{Zarr: true}` as the proj and spatial conventions'
 attributes. CRSs from built-in codes are written with the WKT GDAL writes
-for them; CRSs from CF grid mappings as pyproj exports them. Unlike
+for them; CRSs from CF grid mappings as pyproj exports them. Seven codes get
+pyproj's WKT2 instead (EPSG:2163, 3073, 3454, 3973, 3974, 3975 and 9311),
+because GDAL writes another CRS for them, up to 169 km away. Unlike
 rioxarray, they refuse a grid mapping name that would replace a dimension
 or a variable other than a scalar coordinate or grid mapping (rioxarray
 replaces a data variable of that name).
@@ -539,12 +557,16 @@ UUID or schema URL, and reads both, as GDAL (3.13) does.
   dimensions, as `Dataset.coarsen(..., boundary="trim")` reduces them:
   `"average"` takes NumPy's mean (to the bit, NaN left out), `"nearest"`
   the cell at the centre of each window;
-- stored transforms (`GeoTransform`, `spatial:transform`) are rescaled;
+- stored transforms (`GeoTransform`, `spatial:transform`), the dataset's and
+  its arrays', are rescaled, and have pixel registration in the coarser
+  levels;
 - the group's attributes lay the levels out (`"0"`, `"1"`, ...) with the
   multiscales convention, each level's `spatial:transform` and
   `spatial:shape`, and the dataset's spatial and proj properties.
 
-`Pyramid.Write` writes the group and its levels, after checking every level.
+`Pyramid.Write` checks every level, then writes them at the same time. The
+group's attributes come after the levels, so a group that has a layout has
+all of its levels, complete.
 
 `icechunksrc.Write` and `icechunksrc.WritePyramid` write to an Icechunk
 session as `icechunk.xarray.to_icechunk` does (Zarr v3, no consolidated
@@ -585,7 +607,8 @@ session as its store.
   `ErrUnsupported`, as `TransformCoords` and `Transformer` count every
   CRS's longitudes from Greenwich: `+pm` in PROJ strings, `PRIMEM` in WKT,
   `prime_meridian` in PROJJSON, and `longitude_of_prime_meridian` or
-  `prime_meridian_name` in CF grid mappings. So are the spheres PROJ strings
+  `prime_meridian_name` in CF grid mappings, or a name such as `NTF (Paris)`
+  if nothing else gives the ellipsoid. So are the spheres PROJ strings
   take from an ellipsoid other than `+R_A` (`+R_V`, `+R_a`, `+R_g`, `+R_h`,
   `+R_lat_a` and `+R_lat_g`).
 - **WKT and PROJJSON nested deeper than 64 levels are refused**, so a

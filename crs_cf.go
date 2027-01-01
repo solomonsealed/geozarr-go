@@ -16,7 +16,9 @@ import (
 
 // CRSFromCF returns the CRS of a CF grid mapping variable's attributes:
 // its crs_wkt (or GDAL's spatial_ref) if it has one, otherwise its
-// grid_mapping_name and parameters.
+// grid_mapping_name and parameters. If these do not give the ellipsoid, it is
+// that of the datum or geographic CRS they name, as PROJ's database has it.
+// If they name none either, it is that of WGS 84.
 func CRSFromCF(attrs map[string]any) (*CRS, error) {
 	attrs, err := normalizeObject(attrs)
 	if err != nil {
@@ -348,12 +350,18 @@ func cfGeographic(attrs map[string]any) (map[string]any, error) {
 // cfEllipsoid reads the ellipsoid of a CF grid mapping as pyproj does, as
 // a PROJJSON ellipsoid: a known horizontal_datum_name's, else the one
 // semi_major_axis, semi_minor_axis, inverse_flattening or earth_radius
-// give, else a known reference_ellipsoid_name's, else WGS 84.
+// give, else a known reference_ellipsoid_name's, else that of the datum or
+// geographic CRS that horizontal_datum_name or geographic_crs_name names in
+// PROJ's database, else WGS 84.
 func cfEllipsoid(attrs map[string]any) (map[string]any, error) {
-	if d, ok := attrs["horizontal_datum_name"].(string); ok && d != "" && d != "undefined" && d != "unknown" {
-		if e, ok := cfDatums[normName(d)]; ok {
-			return namedEllipsoid(e), nil
+	name := func(k string) string {
+		if n, _ := attrs[k].(string); n != "undefined" && n != "unknown" {
+			return n
 		}
+		return ""
+	}
+	if e, ok := cfDatums[normName(name("horizontal_datum_name"))]; ok {
+		return namedEllipsoid(e), nil
 	}
 	e := map[string]any{}
 	for cf, pj := range map[string]string{"semi_major_axis": "semi_major_axis", "semi_minor_axis": "semi_minor_axis", "inverse_flattening": "inverse_flattening", "earth_radius": "radius"} {
@@ -365,21 +373,51 @@ func cfEllipsoid(attrs map[string]any) (map[string]any, error) {
 			e[pj] = f
 		}
 	}
+	ell := name("reference_ellipsoid_name")
 	if len(e) > 0 {
 		// geodesy-go reads the ellipsoid as PROJ does, or refuses it.
 		_, err := geodesy.CRSFromPROJJSON(map[string]any{"type": "GeographicCRS", "datum": map[string]any{"ellipsoid": e}})
 		if err == nil {
 			return e, nil
 		}
-		if n, ok := attrs["reference_ellipsoid_name"].(string); !ok || n == "" || n == "undefined" || n == "unknown" {
+		if ell == "" {
 			return nil, err
 		}
 	}
-	if n, ok := attrs["reference_ellipsoid_name"].(string); ok && n != "" && n != "undefined" && n != "unknown" {
-		if key, ok := cfEllipsoids[normName(n)]; ok {
-			return namedEllipsoid(key), nil
+	if key, ok := cfEllipsoids[normName(ell)]; ok {
+		return namedEllipsoid(key), nil
+	}
+	meridian := attrs["longitude_of_prime_meridian"] != nil || name("prime_meridian_name") != ""
+	named := func(k string) (map[string]any, error) { // nil and nil if the database has no such name
+		n := name(k)
+		if n == "" {
+			return nil, nil
 		}
-		return nil, fmt.Errorf("%w: reference_ellipsoid_name %q", errUnsupported, n)
+		g := crsNames()[nameKey(n)]
+		if g.meridian != "" && !meridian {
+			return nil, fmt.Errorf("%w: %s %q, with the prime meridian of %s", errUnsupported, k, n, g.meridian)
+		}
+		return g.ellipsoid, nil
+	}
+	if e, err := named("horizontal_datum_name"); e != nil || err != nil {
+		return e, err
+	}
+	if ell != "" {
+		return nil, fmt.Errorf("%w: reference_ellipsoid_name %q", errUnsupported, ell)
+	}
+	if e, err := named("geographic_crs_name"); e != nil || err != nil {
+		return e, err
+	}
+	if crs := name("geographic_crs_name"); crs != "" {
+		if c, err := ParseCRS(crs); err == nil && c.IsGeographic() { // a code
+			a, rf := c.Ellipsoid()
+			return map[string]any{"semi_major_axis": a, "inverse_flattening": rf}, nil
+		}
+		// pyproj refuses the name if there is no prime meridian to make a
+		// datum of. Longitudes and latitudes do not depend on the ellipsoid.
+		if gm := attrs["grid_mapping_name"]; !meridian && gm != "latitude_longitude" && gm != "rotated_latitude_longitude" {
+			return nil, fmt.Errorf("%w: geographic_crs_name %q", errUnsupported, crs)
+		}
 	}
 	return namedEllipsoid("WGS84"), nil
 }

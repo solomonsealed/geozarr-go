@@ -11,10 +11,14 @@
 //
 //   - band_data, the pixels: (band, y, x), or (y, x) for one band. Its
 //     chunks are the file's tiles (or strips), so a read fetches only the
-//     tiles it touches. Nodata is its _FillValue, and GDAL's SCALE and
+//     tiles it touches. Small strips are in shards of up to 1 MiB, and a
+//     read fetches those of a shard together. Rows read one after another
+//     are read ahead. Nodata is its _FillValue, and GDAL's SCALE and
 //     OFFSET items its scale_factor and add_offset, so Variable.Read masks
-//     and scales values as xarray does. GDAL's metadata items (the
-//     dataset's and the first band's), band descriptions and units are
+//     and scales values as xarray does. For one band with a vertical CRS,
+//     GDAL stores the two in the Z values of ModelPixelScale and
+//     ModelTiepoint, and they are read from there. GDAL's metadata items
+//     (the dataset's and the first band's), band descriptions and units are
 //     attributes, as rioxarray reads them.
 //   - x and y, the coordinates of the pixel centres, for a transform
 //     without rotation, computed when they are read; band, the band
@@ -30,7 +34,8 @@
 // geozarr-go has; Open refuses one it can't translate (another
 // projection, an EPSG projection code other than a UTM zone, or a datum,
 // ellipsoid or unit code it doesn't know) with geozarr.ErrUnsupported.
-// Vertical CRSs are left out.
+// Vertical CRSs are left out, but for the unit of the heights, which a band
+// has if the file gives it no other.
 //
 // A file with overviews also has a multiscales layout: level "." is the
 // root, and the groups "1", "2", ... are its overviews, largest first,
@@ -43,7 +48,9 @@
 // whose scales or offsets differ (the attributes scales and offsets list
 // them), drops the band dimension of a one-band image, and gives a rotated
 // transform no coordinates (rioxarray computes 2-D xc and yc). Internal
-// masks, GCPs and RPCs are not read.
+// masks, RPCs and ground control points are not read. An image that only
+// such points locate has no CRS, as in GDAL: the file's is that of the
+// points, and rioxarray gives it to the pixels.
 package cogsrc
 
 import (
@@ -322,7 +329,8 @@ func levelGroup(img *geotiff.Image, c *common) (*group, error) {
 			return nil, err
 		}
 	}
-	if err := add(DataName, spec, tiles); err != nil {
+	src := tiles.sharded(&spec)
+	if err := add(DataName, spec, src); err != nil {
 		return nil, err
 	}
 	if x, y, ok := coords(t, w, h); ok {
@@ -422,40 +430,62 @@ type tileSource struct {
 }
 
 func (s *tileSource) GetChunk(ctx context.Context, coords []uint64, r zarr.ByteRange) ([]byte, bool, error) {
-	if len(coords) < 2 {
-		return nil, false, fmt.Errorf("cogsrc: chunk %v", coords)
-	}
-	cy, cx := coords[len(coords)-2], coords[len(coords)-1]
-	if cx >= uint64(s.w+s.tw-1)/uint64(s.tw) || cy >= uint64(s.h+s.th-1)/uint64(s.th) {
-		return nil, false, fmt.Errorf("cogsrc: chunk %v outside the image", coords)
-	}
-	win := geotiff.Window{Col: int(cx) * s.tw, Row: int(cy) * s.th}
-	win.Width, win.Height = min(s.tw, s.w-win.Col), min(s.th, s.h-win.Row)
-	var opts *geotiff.ReadOptions
-	nb := max(s.bands, 1)
-	if s.bands > 0 && s.planar {
-		if coords[0] >= uint64(s.bands) {
-			return nil, false, fmt.Errorf("cogsrc: chunk %v outside the image", coords)
-		}
-		opts, nb = &geotiff.ReadOptions{Bands: []int{int(coords[0])}}, 1
-	}
-	nd, err := s.img.Read(ctx, win, opts)
+	data, err := s.chunks(ctx, coords, 1)
 	if err != nil {
 		return nil, false, err
 	}
-	data := nd.Data
-	if win.Width != s.tw || win.Height != s.th {
-		// An edge block: the chunk extends past the image, with zeros.
-		data = make([]byte, nb*s.th*s.tw*s.elem)
-		row := win.Width * s.elem
-		for b := range nb {
-			for y := range win.Height {
-				src := ((b*win.Height + y) * win.Width) * s.elem
-				dst := ((b*s.th + y) * s.tw) * s.elem
-				copy(data[dst:dst+row], nd.Data[src:src+row])
-			}
-		}
-	}
 	out, err := r.Slice(data)
 	return out, err == nil, err
+}
+
+// chunkBands is the number of bands in a chunk.
+func (s *tileSource) chunkBands() int {
+	if s.planar {
+		return 1
+	}
+	return max(s.bands, 1)
+}
+
+// chunkBytes is the size of a chunk.
+func (s *tileSource) chunkBytes() int { return s.chunkBands() * s.th * s.tw * s.elem }
+
+// chunks reads n chunks below each other, from the one at coords on, and
+// returns their bytes one after another.
+func (s *tileSource) chunks(ctx context.Context, coords []uint64, n int) ([]byte, error) {
+	if len(coords) < 2 {
+		return nil, fmt.Errorf("cogsrc: chunk %v", coords)
+	}
+	cy, cx := coords[len(coords)-2], coords[len(coords)-1]
+	if cx >= uint64(s.w+s.tw-1)/uint64(s.tw) || cy >= uint64(s.h+s.th-1)/uint64(s.th) {
+		return nil, fmt.Errorf("cogsrc: chunk %v outside the image", coords)
+	}
+	win := geotiff.Window{Col: int(cx) * s.tw, Row: int(cy) * s.th}
+	win.Width, win.Height = min(s.tw, s.w-win.Col), min(n*s.th, s.h-win.Row)
+	var opts *geotiff.ReadOptions
+	if s.planar {
+		if coords[0] >= uint64(s.bands) {
+			return nil, fmt.Errorf("cogsrc: chunk %v outside the image", coords)
+		}
+		opts = &geotiff.ReadOptions{Bands: []int{int(coords[0])}}
+	}
+	nd, err := s.img.Read(ctx, win, opts)
+	if err != nil {
+		return nil, err
+	}
+	nb := s.chunkBands()
+	if win.Width == s.tw && win.Height == n*s.th && (n == 1 || nb == 1) {
+		return nd.Data, nil
+	}
+	// Each chunk has its bands one after another, and at the edges of the
+	// image extends past it, with zeros.
+	data := make([]byte, n*s.chunkBytes())
+	row := win.Width * s.elem
+	for b := range nb {
+		for y := range win.Height {
+			src := (b*win.Height + y) * row
+			dst := ((y/s.th*nb+b)*s.th + y%s.th) * s.tw * s.elem
+			copy(data[dst:dst+row], nd.Data[src:src+row])
+		}
+	}
+	return data, nil
 }

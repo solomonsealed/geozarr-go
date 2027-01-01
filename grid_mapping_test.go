@@ -260,6 +260,65 @@ func TestGridMappingComesLast(t *testing.T) {
 	}
 }
 
+// If only a grid mapping gives the CRS, and Go cannot read its parameters,
+// Grid.CRS returns the reason. That is not the same as no CRS, and nothing
+// that does not need the CRS fails.
+func TestUnreadableGridMapping(t *testing.T) {
+	x, y := []float64{500015, 500045, 500075, 500105}, []float64{4999985, 4999955}
+	geoTransform := "500000.0 30.0 0.0 5000000.0 0.0 -30.0"
+	utm := mustCode(t, "EPSG:32633")
+	spec := func(attrs Attrs) *DatasetSpec { return addGridMapping(t, bandSpec(t, 2, 4, y, x), attrs) }
+	for name, attrs := range map[string]Attrs{
+		"projection": NewAttrs("grid_mapping_name", "azimuthal_equidistant", "latitude_of_projection_origin", 53.0, "longitude_of_projection_origin", 24.0),
+		"ellipsoid":  NewAttrs("grid_mapping_name", "transverse_mercator", "longitude_of_central_meridian", 147.0, "reference_ellipsoid_name", "Australian National Spheroid"),
+		"parameter":  NewAttrs("grid_mapping_name", "polar_stereographic", "standard_parallel", 70.0),
+	} {
+		_, want := CRSFromCF(attrs.Map())
+		if want == nil {
+			t.Fatalf("%s: read", name)
+		}
+		for _, coordinate := range []bool{false, true} {
+			ds := spec(attrs)
+			ds.Variable("spatial_ref").Coord = coordinate
+			g := gridOf(t, reopen(t, ds, 3), "band")
+			if crs, err := g.CRS(); err == nil || err.Error() != want.Error() {
+				t.Errorf("%s: CRS() = %v, %v; want the error %q", name, crs, err, want)
+			}
+			if tr, err := g.Transform(false); err != nil || tr != (Affine{30, 0, 500000, 0, -30, 5000000}) {
+				t.Errorf("%s: Transform() = %v, %v", name, tr, err)
+			}
+			if w, err := g.ClipBox(500035, 4999945, 500085, 4999995, nil); err != nil || w != (Window{0, 2, 1, 3}) {
+				t.Errorf("%s: ClipBox of a box in the grid's coordinates: %+v, %v", name, w, err)
+			}
+			if _, err := g.ClipBox(15, 45, 16, 46, &ClipOptions{CRS: utm}); err == nil || err.Error() != want.Error() {
+				t.Errorf("%s: ClipBox of a box in another CRS: %v, want the error %q", name, err, want)
+			}
+			// A CRS from elsewhere counts, as in rioxarray.
+			ds = spec(attrs)
+			ds.Variable("spatial_ref").Coord = coordinate
+			if err := ds.WriteCRS(utm, &GeoOptions{Zarr: true}); err != nil {
+				t.Fatal(err)
+			}
+			if crs, err := gridOf(t, reopen(t, ds, 3), "band").CRS(); err != nil || crs == nil || crs.Code != "EPSG:32633" {
+				t.Errorf("%s: CRS() = %v, %v beside proj:wkt2", name, crs, err)
+			}
+		}
+		// So does that of the level which a level is derived from.
+		base := bandSpec(t, 8, 8, nil, nil)
+		base.Variable("band").Attrs = NewAttrs("crs", "EPSG:32633", "transform", []any{10.0, 0.0, 500000.0, 0.0, -10.0, 5000000.0})
+		_, grids := levelGrids(t, base, []any{NewAttrs("asset", "band"), relative("1", "band", 2.0, 2.0)}, map[string]*DatasetSpec{"1": addGridMapping(t, bandSpec(t, 4, 4, nil, nil), attrs)}, "band")
+		if crs, err := grids[1].CRS(); err != nil || crs == nil || crs.Code != "EPSG:32633" {
+			t.Errorf("%s: CRS() = %v, %v of a level", name, crs, err)
+		}
+	}
+	// These name no CRS.
+	for _, attrs := range []Attrs{NewAttrs("GeoTransform", geoTransform), NewAttrs("GeoTransform", geoTransform, "grid_mapping_name", "")} {
+		if crs, err := gridOf(t, reopen(t, spec(attrs), 3), "band").CRS(); crs != nil || err != nil {
+			t.Errorf("CRS() = %v, %v of %v", crs, err, attrs)
+		}
+	}
+}
+
 // The grid mapping of a dataset that Open read is not flagged Coord in a
 // DatasetSpec made from it. WriteTransform adds GeoTransform to what it
 // holds, WriteCRS keeps its GeoTransform, and BuildPyramid rescales it and

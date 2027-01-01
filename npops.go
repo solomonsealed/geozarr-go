@@ -52,6 +52,20 @@ func goScalar(v any) (scalar, error) {
 	return pyScalarOf(v)
 }
 
+// fillScalar is goScalar for a fill value of data of type dt. Complex data
+// also takes a complex64, a NumPy scalar, or a complex128, a Python one.
+func fillScalar(x any, dt dtype) (scalar, error) {
+	if dt.kind == 'c' {
+		switch c := x.(type) {
+		case complex64:
+			return scalar{dt: dtype{kind: 'c', size: 8}, c: complex128(c)}, nil
+		case complex128:
+			return scalar{dt: dtype{kind: 'c', size: 16}, c: c, weak: true}, nil
+		}
+	}
+	return goScalar(x)
+}
+
 // weakType returns the dtype a weak (Python) scalar takes next to values
 // of dtype t, as NEP 50 resolves it, and ok false if NumPy refuses.
 func weakType(t dtype, s scalar) (dtype, bool) {
@@ -166,61 +180,63 @@ func canCastSameKind(from, to dtype) bool {
 	return ok && p == to
 }
 
-// inPlace applies data op= s (op '-' or '/'), as NumPy's in-place
+// inPlace applies data op= s (op '-' or '/') to c, as NumPy's in-place
 // operators do: computed in the result type, cast back to the data's type
 // with same_kind casting.
-func inPlace(c column, op byte, s scalar) (column, error) {
-	rt, err := resultType(c.dt, s)
+func inPlace(c *column, op byte, s scalar) error {
+	dt := c.dt
+	rt, err := resultType(dt, s)
 	if err != nil {
-		return c, err
+		return err
 	}
 	if op == '/' && rt.kind != 'f' && rt.kind != 'c' {
 		rt = dtFloat64 // true division of integers
 	}
-	if !canCastSameKind(rt, c.dt) {
-		return c, fmt.Errorf("geozarr: cannot cast ufunc output from %s to %s with casting rule 'same_kind'", rt, c.dt)
+	if !canCastSameKind(rt, dt) {
+		return fmt.Errorf("geozarr: cannot cast ufunc output from %s to %s with casting rule 'same_kind'", rt, dt)
 	}
-	x, err := c.astype(rt)
-	if err != nil {
-		return c, err
+	if err := c.castTo(c, rt); err != nil {
+		return err
 	}
 	v, err := scalarIn(s, rt)
 	if err != nil {
-		return c, err
+		return err
 	}
 	switch rt.kind {
 	case 'f':
-		for k, a := range x.f {
-			var r float64
-			if op == '-' {
-				r = a - v.f[0]
-			} else {
-				r = a / v.f[0]
+		x := v.f[0]
+		if op == '-' {
+			for k := range c.f {
+				c.f[k] -= x
 			}
-			x.f[k] = opRound(r, rt.size)
+		} else {
+			for k := range c.f {
+				c.f[k] /= x
+			}
 		}
+		roundResults(c.f, rt.size)
 	case 'c':
-		for k, a := range x.c {
+		for k, a := range c.c {
 			var r complex128
 			if op == '-' {
 				r = a - v.c[0]
 			} else {
 				r = a / v.c[0]
 			}
-			x.c[k] = complex(opRound(real(r), rt.size/2), opRound(imag(r), rt.size/2))
+			c.c[k] = complex(opRound(real(r), rt.size/2), opRound(imag(r), rt.size/2))
 		}
 	case 'i':
-		for k, a := range x.i {
-			x.i[k] = wrapInt(a-v.i[0], rt.size)
+		for k, a := range c.i {
+			c.i[k] = wrapInt(a-v.i[0], rt.size)
 		}
 	case 'u':
-		for k, a := range x.u {
-			x.u[k] = (a - v.u[0]) & sizeMask(rt.size)
+		for k, a := range c.u {
+			c.u[k] = (a - v.u[0]) & sizeMask(rt.size)
 		}
 	default:
-		return c, fmt.Errorf("geozarr: cannot subtract from %s values", rt)
+		return fmt.Errorf("geozarr: cannot subtract from %s values", rt)
 	}
-	return castColumn(x, c.dt)
+	return castColumn(c, dt)
 }
 
 // opRound rounds the exact (float64) result of an operation on floats of
@@ -233,36 +249,37 @@ func opRound(r float64, size int) float64 {
 	return roundFloat(r, size)
 }
 
-// fillna replaces NaN values by s, as xarray's duck_array_ops.fillna:
-// np.where(isnull(data), s, data), of their result type.
-func fillna(c column, s scalar) (column, error) {
+// fillna replaces the NaN values of c by s, as xarray's
+// duck_array_ops.fillna: np.where(isnull(data), s, data), of their result
+// type.
+func fillna(c *column, s scalar) error {
+	floats := c.dt.kind == 'f' || c.dt.kind == 'c'
 	rt, err := resultType(c.dt, s)
 	if err != nil {
-		return c, err
+		return err
 	}
-	x, err := c.astype(rt)
-	if err != nil {
-		return c, err
+	if err := c.castTo(c, rt); err != nil {
+		return err
 	}
 	v, err := scalarIn(s, rt)
-	if err != nil {
-		return c, err
+	if err != nil || !floats {
+		return err
 	}
-	switch c.dt.kind {
+	switch rt.kind {
 	case 'f':
 		for k, a := range c.f {
 			if math.IsNaN(a) {
-				x.setFrom(k, v, 0)
+				c.f[k] = v.f[0]
 			}
 		}
 	case 'c':
 		for k, a := range c.c {
 			if math.IsNaN(real(a)) || math.IsNaN(imag(a)) {
-				x.setFrom(k, v, 0)
+				c.c[k] = v.c[0]
 			}
 		}
 	}
-	return x, nil
+	return nil
 }
 
 // setFrom sets element k to element j of src (of the same dtype).
@@ -282,56 +299,50 @@ func (c *column) setFrom(k int, src column, j int) {
 }
 
 // around is np.around (np.round) of the values: halves to even.
-func around(c column) column {
+func around(c *column) {
 	switch c.dt.kind {
 	case 'f':
-		out := c.copy()
-		for k, v := range out.f {
-			out.f[k] = math.RoundToEven(v)
+		for k, v := range c.f {
+			c.f[k] = math.RoundToEven(v)
 		}
-		return out
 	case 'c':
-		out := c.copy()
-		for k, v := range out.c {
-			out.c[k] = complex(math.RoundToEven(real(v)), math.RoundToEven(imag(v)))
+		for k, v := range c.c {
+			c.c[k] = complex(math.RoundToEven(real(v)), math.RoundToEven(imag(v)))
 		}
-		return out
 	}
-	return c
 }
 
-// castColumn is ndarray.astype(t), with NumPy's float-to-integer casts on
+// castColumn is c = c.astype(t), with NumPy's float-to-integer casts on
 // arm64: to 8, 16 and 32-bit types through a saturating int32 conversion,
 // to 64-bit types through a saturating one (unsigned for uint32 and
 // uint64), NaN as 0.
-func castColumn(c column, t dtype) (column, error) {
+func castColumn(c *column, t dtype) error {
 	if c.dt.kind != 'f' || (t.kind != 'i' && t.kind != 'u') {
-		return c.astype(t)
+		return c.castTo(c, t)
 	}
-	out := column{dt: t}
 	n := len(c.f)
 	if t.kind == 'i' {
-		out.i = make([]int64, n)
+		c.i = resize(c.i, n)
 	} else {
-		out.u = make([]uint64, n)
+		c.u = resize(c.u, n)
 	}
 	for k, x := range c.f {
 		switch {
 		case t.kind == 'u' && t.size >= 4:
-			v := satUint(x, t.size)
-			out.u[k] = v
+			c.u[k] = satUint(x, t.size)
 		case t.size == 8:
-			out.i[k] = castInt64(x)
+			c.i[k] = castInt64(x)
 		default:
 			v := satInt32(x)
 			if t.kind == 'i' {
-				out.i[k] = wrapInt(v, t.size)
+				c.i[k] = wrapInt(v, t.size)
 			} else {
-				out.u[k] = uint64(v) & sizeMask(t.size)
+				c.u[k] = uint64(v) & sizeMask(t.size)
 			}
 		}
 	}
-	return out, nil
+	c.dt = t
+	return nil
 }
 
 // satInt32 converts a float to int32 as arm64's fcvtzs does: truncating,

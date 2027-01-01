@@ -188,7 +188,7 @@ func TestRejectedWritesPreserveStore(t *testing.T) {
 			{"unsigned infinite missing value", unsigned(map[string]any{"missing_value": math.Inf(-1)}),
 				geo.WriteOptions{Mode: "w"}, "cannot convert float -Inf to integer"},
 			{"unsigned finite fill and infinite missing value", unsigned(map[string]any{"_FillValue": 255, "missing_value": math.Inf(1)}),
-				geo.WriteOptions{Mode: "w"}, "cannot convert float +Inf to integer"},
+				geo.WriteOptions{Mode: "w"}, "conflicting _FillValue (255) and missing_value (+Inf)"},
 			{"unsigned fill for nil dates", emptyDates(nil, nil, map[string]any{"_FillValue": 255}),
 				geo.WriteOptions{Mode: "w"}, "cannot encode an _Unsigned fill value for object"},
 			{"unsigned missing value for empty dates", emptyDates([]geo.Date{}, nil, map[string]any{"missing_value": 255}),

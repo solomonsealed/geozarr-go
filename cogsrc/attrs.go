@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	geotiff "github.com/solomonsealed/geotiff-go"
+	"github.com/solomonsealed/geotiff-go/geokeys"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
@@ -32,7 +34,7 @@ func dataAttrs(img *geotiff.Image, dt zarr.DataType) (map[string]any, error) {
 	for _, k := range []string{"_FillValue", "missing_value", "fill_value", "nodata", "nodatavals", "is_tiled", "res", "scale_factor", "add_offset", "scales", "offsets"} {
 		delete(attrs, k)
 	}
-	if text, ok := img.NoDataText(); ok {
+	if text, _ := img.NoDataText(); text != "" { // old GDALs empty the tag to remove the value
 		v, _ := img.NoData()
 		if fill, ok := fillValue(text, v, dt); ok {
 			attrs["_FillValue"] = fill
@@ -65,14 +67,20 @@ func dataAttrs(img *geotiff.Image, dt zarr.DataType) (map[string]any, error) {
 			attrs[p.many] = vals
 		}
 	}
+	if scale, offset, ok := verticalScale(img); ok { // before the items, as in GDAL
+		attrs["scale_factor"], attrs["add_offset"] = scale, offset
+	}
 
-	descs, units := make([]any, n), make([]any, n)
+	descs, units, heights := make([]any, n), make([]any, n), verticalUnit(img)
 	var anyDesc, anyUnit bool
 	for b := range n {
 		if d := img.Description(b); d != "" {
 			descs[b], anyDesc = d, true
 		}
 		u := img.Unit(b)
+		if u == "" {
+			u = heights
+		}
 		units[b], anyUnit = u, anyUnit || u != ""
 	}
 	switch {
@@ -93,6 +101,36 @@ func dataAttrs(img *geotiff.Image, dt zarr.DataType) (map[string]any, error) {
 	attrs["coordinates"] = gridMappingVar
 	attrs["grid_mapping"] = gridMappingVar
 	return attrs, nil
+}
+
+// verticalScale returns the scale and offset in the Z values of
+// ModelPixelScale and ModelTiepoint. For one band with a vertical CRS, GDAL
+// stores them there and not as metadata items. ok is false if they are 1 and
+// 0, and for a scale of 0, which files with a 2-D location have. GDAL does not
+// read them with GeoTIFF 1.0 keys, whose vertical CRS it leaves out.
+func verticalScale(img *geotiff.Image) (scale, offset float64, ok bool) {
+	keys := img.GeoKeys()
+	if keys == nil || img.Bands() != 1 || keys.Version == 1 && keys.Revision == 1 && keys.Minor == 0 {
+		return 0, 0, false
+	}
+	c := keys.CRS()
+	vertical := max(c.VerticalCRS, c.VerticalDatum, c.VerticalUnits)
+	if vertical == 0 || vertical > geokeys.UserDefined || c.ProjectedCRS == 0 && c.GeodeticCRS == 0 {
+		return 0, 0, false
+	}
+	pixel, _ := img.Tag(geotiff.TagModelPixelScale)
+	tie, _ := img.Tag(geotiff.TagModelTiepoint)
+	s, p := pixel.Floats(), tie.Floats()
+	if len(s) < 3 || slices.Contains(s[:3], 0) || len(p) < 6 {
+		return 0, 0, false
+	}
+	scale, offset = s[2], p[5]-float64(p[2]*s[2])
+	for _, v := range []float64{scale, offset} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, 0, false
+		}
+	}
+	return scale, offset, scale != 1 || offset != 0
 }
 
 func allEqual(v []any) bool {

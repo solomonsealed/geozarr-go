@@ -1,9 +1,11 @@
 package geozarr
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strings"
 
 	zarr "github.com/solomonsealed/zarr-go"
@@ -23,12 +25,13 @@ type Decoder struct {
 
 	passthrough bool // datetime-like data, which xarray leaves as is
 	unsupported error
+	badFill     error // why Open could not decode the _FillValue
 
-	unsigned  dtype // reinterpret the values as this type (kind 0: no)
-	masked    bool
-	maskType  dtype
-	maskFills []scalar
-	maskNaT   bool // masked values become NaT (int64), not NaN
+	unsigned dtype // reinterpret the values as this type (kind 0: no)
+	masked   bool
+	maskType dtype
+	fills    *fillMask
+	maskErr  error // why the values cannot be masked
 
 	scaled        bool
 	scaleType     dtype
@@ -52,11 +55,19 @@ type Decoder struct {
 // by Decode.
 func NewDecoder(name string, dt zarr.DataType, attrs map[string]any) (*Decoder, error) {
 	d := &Decoder{name: name, in: dtypeOf(dt), attrs: map[string]any{}, encoding: map[string]any{}}
+	var objects error // for a fill value of bytes
 	for k, v := range attrs {
 		if nd, ok := v.(*zarr.NDArray); ok {
+			if nd.Len() != 1 {
+				return nil, fmt.Errorf("geozarr: attribute %q: not a scalar", k)
+			}
 			s, ok, err := elementScalar(nd, 0, dtypeOf(nd.DataType))
-			if err != nil || !ok || nd.Len() != 1 {
-				return nil, fmt.Errorf("geozarr: attribute %q: not a scalar of a numeric or string type", k)
+			if err != nil {
+				return nil, fmt.Errorf("geozarr: attribute %q: %w", k, err)
+			}
+			if !ok {
+				objects = fmt.Errorf("%w: masking %s values gives Python objects", errUnsupported, d.in)
+				continue
 			}
 			d.attrs[k] = &npScalar{dt: dtypeOf(nd.DataType), v: s}
 			continue
@@ -67,8 +78,8 @@ func NewDecoder(name string, dt zarr.DataType, attrs map[string]any) (*Decoder, 
 		}
 		d.attrs[k] = n
 	}
-	if err := d.plan(); err != nil {
-		d.unsupported = err
+	if d.unsupported = d.plan(); d.unsupported == nil {
+		d.unsupported = objects
 	}
 	if _, ok := d.encoding["dtype"]; !ok && !d.passthrough {
 		d.encoding["dtype"] = d.in.String()
@@ -102,15 +113,7 @@ func (d *Decoder) plan() error {
 		v   any
 	}
 	var raws []rawFill
-	var encoded []scalar
-	addFill := func(s scalar) {
-		for _, e := range encoded {
-			if fillEqual(e, s) {
-				return
-			}
-		}
-		encoded = append(encoded, s)
-	}
+	encoded := fillSet{has: map[string]bool{}}
 	for _, key := range []string{"missing_value", "_FillValue"} {
 		v, ok := attrs[key]
 		if !ok {
@@ -135,7 +138,7 @@ func (d *Decoder) plan() error {
 		}
 		raws = append(raws, rawFill{key, v})
 		for _, s := range kfill {
-			addFill(s)
+			encoded.add(s)
 		}
 	}
 	_, hasUnsigned := attrs["_Unsigned"]
@@ -163,10 +166,10 @@ func (d *Decoder) plan() error {
 					if err != nil {
 						return err
 					}
-					if encoded, err = removeFill(encoded, rawFV); err != nil {
+					if err := encoded.remove(rawFV); err != nil {
 						return err
 					}
-					addFill(nf)
+					encoded.add(nf)
 				}
 				d.unsigned, cur = t, t
 			case cur.kind == 'u' && us == "false":
@@ -176,15 +179,16 @@ func (d *Decoder) plan() error {
 					if err != nil {
 						return err
 					}
-					if encoded, err = removeFill(encoded, rawFV); err != nil {
+					if err := encoded.remove(rawFV); err != nil {
 						return err
 					}
-					addFill(nf)
+					encoded.add(nf)
 				}
 				d.unsigned, cur = t, t
 			}
 		}
-		if len(encoded) > 0 {
+		if len(encoded.values) > 0 {
+			isTime := false // masked integers become NaT, not NaN
 			_, hasScale := attrs["scale_factor"]
 			_, hasOffset := attrs["add_offset"]
 			switch tl := timeLike(attrs["units"]); {
@@ -195,7 +199,7 @@ func (d *Decoder) plan() error {
 				}
 				d.maskType = t
 			case (tl == "datetime" || tl == "timedelta") && cur.isInt():
-				d.maskType, d.maskNaT = dtInt64, true
+				d.maskType, isTime = dtInt64, true
 			default:
 				t, err := maybePromote(cur)
 				if err != nil {
@@ -203,7 +207,14 @@ func (d *Decoder) plan() error {
 				}
 				d.maskType = t
 			}
-			d.masked, d.maskFills, cur = true, encoded, d.maskType
+			d.masked, cur = true, d.maskType
+			if k := d.maskType.kind; (k == 'i' || k == 'b') && !isTime {
+				// NumPy refuses to store NaN in an integer array, even where
+				// no value matches a fill value.
+				d.maskErr = errors.New("cannot convert float NaN to integer")
+			} else {
+				d.fills, d.maskErr = newFillMask(d.maskType, encoded.values)
+			}
 		}
 	}
 
@@ -314,13 +325,7 @@ func (s scalar) encodingValue() any {
 	case s.null:
 		return nil
 	case s.i != nil:
-		if s.i.IsInt64() {
-			return s.i.Int64()
-		}
-		if s.i.IsUint64() {
-			return s.i.Uint64()
-		}
-		return s.i.String()
+		return exactInt(s.i)
 	case s.dt.kind == 'f':
 		return s.f
 	case s.dt.kind == 'b':
@@ -331,14 +336,26 @@ func (s scalar) encodingValue() any {
 	return s.s
 }
 
-// fillEqual is Python's == between two fill values (for xarray's set).
-func fillEqual(a, b scalar) bool {
-	if a.dt.kind == 'U' || b.dt.kind == 'U' {
-		return a.dt.kind == b.dt.kind && a.s == b.s
+// A fillSet is xarray's set of fill values, in the order they were added.
+type fillSet struct {
+	values []scalar
+	has    map[string]bool // the keys of values
+}
+
+// fillKey returns the key of a fill value. As in a Python set, numbers of
+// all types have the same key if they are equal, and a string is no number.
+func fillKey(s scalar) string {
+	if r, ok := scalarRat(s); ok {
+		return r.RatString()
 	}
-	ra, oka := scalarRat(a)
-	rb, okb := scalarRat(b)
-	return oka && okb && ra.Cmp(rb) == 0
+	return s.String() // an infinity, a complex number or a quoted string
+}
+
+func (f *fillSet) add(s scalar) {
+	if k := fillKey(s); !f.has[k] {
+		f.has[k] = true
+		f.values = append(f.values, s)
+	}
 }
 
 func scalarRat(s scalar) (*big.Rat, bool) {
@@ -361,19 +378,20 @@ func scalarRat(s scalar) (*big.Rat, bool) {
 	return nil, false
 }
 
-// removeFill removes the raw _FillValue from the fill values, as xarray's
-// set.remove does (a KeyError if it is not there).
-func removeFill(fills []scalar, raw any) ([]scalar, error) {
+// remove removes the raw _FillValue, as xarray's set.remove does (a
+// KeyError if it is not there).
+func (f *fillSet) remove(raw any) error {
 	vals, err := ravel(raw)
 	if err != nil || len(vals) != 1 {
-		return nil, fmt.Errorf("%w: _Unsigned with _FillValue %v", errUnsupported, raw)
+		return fmt.Errorf("%w: _Unsigned with _FillValue %v", errUnsupported, raw)
 	}
-	for i, f := range fills {
-		if fillEqual(f, vals[0]) {
-			return append(fills[:i:i], fills[i+1:]...), nil
-		}
+	k := fillKey(vals[0])
+	if !f.has[k] {
+		return fmt.Errorf("geozarr: _FillValue %v of an _Unsigned variable is not a fill value", raw)
 	}
-	return nil, fmt.Errorf("geozarr: _FillValue %v of an _Unsigned variable is not a fill value", raw)
+	delete(f.has, k)
+	f.values = slices.DeleteFunc(f.values, func(s scalar) bool { return fillKey(s) == k })
+	return nil
 }
 
 // unsignedFill is np.array(raw, dtype=signed).view(unsigned).item(): a
@@ -550,7 +568,10 @@ func (d *Data) Float64s() ([]float64, error) {
 	}
 	switch d.Values.DataType.Kind {
 	case zarr.KindDatetime, zarr.KindTimedelta:
-		c, _ := columnOf(d.Values, dtypeOf(d.Values.DataType))
+		c, err := columnOf(d.Values, dtypeOf(d.Values.DataType))
+		if err != nil {
+			return nil, err
+		}
 		out := make([]float64, len(c.i))
 		for i, v := range c.i {
 			out[i] = float64(v)
@@ -563,62 +584,84 @@ func (d *Data) Float64s() ([]float64, error) {
 	return d.Values.Float64s()
 }
 
+// blockSize is the number of values that Decode and Write change at a time.
+// The columns this takes fit into the processor's cache.
+const blockSize = 1024
+
 // Decode decodes raw values, read from the variable's array.
 func (d *Decoder) Decode(raw *zarr.NDArray) (*Data, error) {
-	shape := raw.Shape
+	if d.badFill != nil {
+		return nil, fmt.Errorf("decoding %q: %w", d.name, d.badFill)
+	}
 	if d.passthrough || (d.out == d.in && d.unsupported == nil && !d.masked && !d.scaled && !d.decodeTime && !d.decodeDelta && !d.boolean && d.unsigned.kind == 0) {
-		return &Data{Values: raw, Shape: shape}, nil
+		return &Data{Values: raw, Shape: raw.Shape}, nil
 	}
 	if d.unsupported != nil {
 		return nil, fmt.Errorf("decoding %q: %w", d.name, d.unsupported)
 	}
-	c, err := columnOf(raw, d.in)
+	if d.decodeTime || d.decodeDelta {
+		return d.decodeTimes(raw)
+	}
+	zt, err := d.out.zarrType()
 	if err != nil {
 		return nil, err
 	}
+	var c column
+	n, size := raw.Len(), raw.DataType.Size
+	if len(raw.Data) != n*size {
+		return nil, c.load(raw, d.in)
+	}
+	data := make([]byte, n*d.out.size)
+	block := &zarr.NDArray{Shape: []uint64{0}, DataType: raw.DataType}
+	for i := 0; i < max(n, 1); i += blockSize { // no values can be an error too
+		k := min(blockSize, n-i)
+		block.Shape[0], block.Data = uint64(k), raw.Data[i*size:(i+k)*size]
+		if err := d.decodeNumbers(&c, block); err != nil {
+			return nil, err
+		}
+		if d.boolean {
+			if err := c.castTo(&c, dtBool); err != nil {
+				return nil, err
+			}
+		}
+		c.store(data[i*d.out.size:])
+	}
+	return &Data{Values: &zarr.NDArray{Shape: raw.Shape, DataType: zt, Data: data}, Shape: raw.Shape}, nil
+}
+
+// decodeNumbers sets c to the values of raw, masked and scaled.
+func (d *Decoder) decodeNumbers(c *column, raw *zarr.NDArray) error {
+	if err := c.load(raw, d.in); err != nil {
+		return err
+	}
 	if d.unsigned.kind != 0 {
-		c = reinterpret(c, d.unsigned)
+		c.reinterpret(d.unsigned)
 	}
 	if d.masked {
-		if !d.maskNaT && d.maskType.kind != 'f' && d.maskType.kind != 'c' && d.maskType.kind != 'O' {
-			// NumPy refuses to store NaN in an integer array, even where
-			// no value matches a fill value.
-			return nil, fmt.Errorf("decoding %q: cannot convert float NaN to integer", d.name)
+		if d.maskErr != nil {
+			return fmt.Errorf("decoding %q: %w", d.name, d.maskErr)
 		}
-		if c, err = c.astype(d.maskType); err != nil {
-			return nil, err
+		if err := c.castTo(c, d.maskType); err != nil {
+			return err
 		}
-		mask := make([]bool, c.len())
-		for _, f := range d.maskFills {
-			eq, err := c.equal(f)
-			if err != nil {
-				return nil, fmt.Errorf("decoding %q: %w", d.name, err)
-			}
-			for k, e := range eq {
-				mask[k] = mask[k] || e
-			}
-		}
-		for k, m := range mask {
-			if !m {
-				continue
-			}
-			switch c.dt.kind {
-			case 'f', 'O':
-				c.f[k] = math.NaN()
-			case 'c':
-				c.c[k] = complex(math.NaN(), math.NaN())
-			case 'i':
-				c.i[k] = nat
-			}
-		}
+		d.fills.apply(c)
 	}
 	if d.scaled {
-		if c, err = c.astype(d.scaleType); err != nil {
-			return nil, err
+		if err := c.castTo(c, d.scaleType); err != nil {
+			return err
 		}
-		applyScale(&c, d.scale, d.offset)
+		applyScale(c, d.scale, d.offset)
 	}
-	var dates []Date
+	return nil
+}
+
+// decodeTimes decodes times and durations, all at once: the type of times
+// depends on the values.
+func (d *Decoder) decodeTimes(raw *zarr.NDArray) (*Data, error) {
+	var c column
+	if err := d.decodeNumbers(&c, raw); err != nil {
+		return nil, err
+	}
 	if d.decodeDelta {
 		vals, unit, err := decodeTimedeltas(c, d.deltaUnits, d.deltaTimeUnit)
 		if err != nil {
@@ -639,48 +682,42 @@ func (d *Decoder) Decode(raw *zarr.NDArray) (*Data, error) {
 			return nil, fmt.Errorf("decoding %q: %w", d.name, err)
 		}
 		if t.dates != nil {
-			dates = t.dates
-			c = column{dt: dtObject}
-		} else {
-			c = column{dt: dtype{kind: 'M', size: 8, unit: "ns"}, i: t.ns}
+			if d.boolean {
+				return nil, fmt.Errorf("decoding %q: %w: dates as booleans", d.name, errUnsupported)
+			}
+			return &Data{Dates: t.dates, Shape: raw.Shape}, nil
 		}
+		c = column{dt: dtype{kind: 'M', size: 8, unit: "ns"}, i: t.ns}
 	}
 	if d.boolean {
-		if dates != nil {
-			return nil, fmt.Errorf("decoding %q: %w: dates as booleans", d.name, errUnsupported)
-		}
-		if c, err = c.astype(dtBool); err != nil {
+		if err := c.castTo(&c, dtBool); err != nil {
 			return nil, err
 		}
 	}
-	if dates != nil {
-		return &Data{Dates: dates, Shape: shape}, nil
-	}
-	nd, err := c.ndarray(shape)
+	nd, err := c.ndarray(raw.Shape)
 	if err != nil {
 		return nil, err
 	}
-	return &Data{Values: nd, Shape: shape}, nil
+	return &Data{Values: nd, Shape: raw.Shape}, nil
 }
 
 // reinterpret views integers as the other signedness of the same size.
-func reinterpret(c column, t dtype) column {
-	out := column{dt: t}
+func (c *column) reinterpret(t dtype) {
 	switch {
 	case c.dt.kind == 'i' && t.kind == 'u':
-		out.u = make([]uint64, len(c.i))
+		c.u = resize(c.u, len(c.i))
 		for k, v := range c.i {
-			out.u[k] = uint64(v) & sizeMask(t.size)
+			c.u[k] = uint64(v) & sizeMask(t.size)
 		}
 	case c.dt.kind == 'u' && t.kind == 'i':
-		out.i = make([]int64, len(c.u))
+		c.i = resize(c.i, len(c.u))
 		for k, v := range c.u {
-			out.i[k] = wrapInt(int64(v), t.size)
+			c.i[k] = wrapInt(int64(v), t.size)
 		}
 	default:
-		return c
+		return
 	}
-	return out
+	c.dt = t
 }
 
 // applyScale computes values*scale_factor + add_offset in the values'
@@ -688,38 +725,21 @@ func reinterpret(c column, t dtype) column {
 func applyScale(c *column, scale, offset *scalar) {
 	switch c.dt.kind {
 	case 'f':
+		// The conversions keep Go from fusing the two operations.
 		size := c.dt.size
-		op := func(x, s float64, mul bool) float64 {
-			switch size {
-			case 4:
-				a, b := float32(x), float32(s)
-				if mul {
-					return float64(float32(a * b))
-				}
-				return float64(float32(a + b))
-			case 2:
-				a, b := float32(x), float32(roundHalf(s))
-				if mul {
-					return roundHalf(float64(float32(a * b)))
-				}
-				return roundHalf(float64(float32(a + b)))
-			}
-			if mul {
-				return float64(x * s)
-			}
-			return float64(x + s)
-		}
 		if scale != nil {
 			s := scalarAsFloat(*scale, size)
 			for k, x := range c.f {
-				c.f[k] = op(x, s, true)
+				c.f[k] = float64(x * s)
 			}
+			roundResults(c.f, size)
 		}
 		if offset != nil {
 			o := scalarAsFloat(*offset, size)
 			for k, x := range c.f {
-				c.f[k] = op(x, o, false)
+				c.f[k] = float64(x + o)
 			}
+			roundResults(c.f, size)
 		}
 	case 'i':
 		// Only an integer scale_factor without add_offset gives int64.
@@ -729,6 +749,16 @@ func applyScale(c *column, scale, offset *scalar) {
 				c.i[k] = x * s
 			}
 		}
+	}
+}
+
+// roundResults rounds the results of an operation on floats of size bytes.
+func roundResults(f []float64, size int) {
+	if size == 8 {
+		return
+	}
+	for k, x := range f {
+		f[k] = opRound(x, size)
 	}
 }
 

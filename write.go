@@ -71,6 +71,20 @@ type WriteOptions struct {
 // Variable names identify direct children of the group: they cannot contain
 // '/' or NUL, or be the name of a metadata document, such as "zarr.json".
 //
+// An append stores the new values first, beyond the length that the arrays
+// have, where no reader looks, and then the metadata, consolidated metadata
+// last. Readers that open the group by its consolidated metadata find the
+// old length, and then the new one. Others find arrays of different
+// lengths, which Open refuses, while the metadata of one array after
+// another is replaced. An append that fails leaves the group at its old
+// length, and can be repeated. If the program stops while the metadata is
+// replaced, or the store fails for good, some arrays can stay longer than
+// others: appending the same values again completes the append. Variables
+// without AppendDim are overwritten in place, once the new values are
+// stored. In an Icechunk session, which shows nothing before its commit,
+// each array grows before its values are stored, as xarray does it
+// everywhere.
+//
 // Rewriting a Zarr v3 group's attributes drops the consolidated metadata
 // in its zarr.json, as zarr-python does. The other consolidated metadata
 // that describes the written group (that of the groups above it, and a
@@ -101,6 +115,7 @@ func prepareWrite(ctx context.Context, store zarr.WritableStore, path string, ds
 
 type writer struct {
 	store  zarr.WritableStore
+	stage  *stage // what store is during an append, unless it is a zarr.DirDeleter
 	path   string
 	ds     *DatasetSpec
 	mode   string
@@ -115,6 +130,11 @@ type writer struct {
 	consolidate bool            // consolidate the store's root
 	empty       bool            // nothing is at the group's path when apply creates it
 	listed      map[string]bool // the names found there otherwise (see checkFree)
+
+	// What apply knows of the store: that the group and those above it are
+	// there, and the documents of the arrays it has created, by key.
+	above  bool
+	stored map[string][]byte
 
 	// What prepare decided, for apply to write.
 	create     bool        // create the group (it is not there, in mode "a" or "a-")
@@ -135,14 +155,22 @@ type writeVar struct {
 	spec  zarr.ArraySpec
 	attrs Attrs // its encoded attributes
 	opts  *zarr.Options
+	meta  *zarr.Metadata
+	docs  []document // what the store will have for it, in the order to store it
 
 	// An existing array, and its shape after an append (nil if unchanged).
 	arr    *zarr.Array
 	resize []uint64
 }
 
+// A document is a metadata document and its key.
+type document struct {
+	key string
+	doc []byte
+}
+
 func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *WriteOptions) (*writer, error) {
-	w := &writer{store: store, path: strings.Trim(path, "/"), ds: ds}
+	w := &writer{store: store, path: strings.Trim(path, "/"), ds: ds, stored: map[string][]byte{}}
 	if opts != nil {
 		w.opts = *opts
 	}
@@ -170,6 +198,11 @@ func newWriter(store zarr.WritableStore, path string, ds *DatasetSpec, opts *Wri
 	_, lists := store.(zarr.ListableStore)
 	_, clears := store.(zarr.DirDeleter)
 	w.empty = mode == "w" && (lists || clears) // it is cleared first
+	if w.opts.AppendDim != "" && !clears {
+		// Icechunk's store, a DirDeleter, refuses chunks outside an array, and
+		// shows nothing before the commit.
+		w.stage, w.store = newStage(store)
+	}
 	w.format = w.opts.ZarrFormat
 	if w.format == 0 {
 		w.format = 3
@@ -305,6 +338,9 @@ func (w *writer) prepare(ctx context.Context) error {
 		}
 		w.vars = append(w.vars, wv)
 	}
+	if err := w.resume(ctx); err != nil {
+		return err
+	}
 	if err := w.checkDims(); err != nil {
 		return err
 	}
@@ -314,34 +350,64 @@ func (w *writer) prepare(ctx context.Context) error {
 // apply writes what prepare decided: the group, its attributes, each
 // variable in order, then the consolidated metadata.
 func (w *writer) apply(ctx context.Context) error {
-	switch {
-	case w.mode == "w" || w.mode == "w-":
+	if err := w.applyNodes(ctx); err != nil {
+		return err
+	}
+	return w.applySummaries(ctx)
+}
+
+// created reports whether the write creates its group.
+func (w *writer) created() bool { return w.mode == "w" || w.mode == "w-" || w.create }
+
+// applyNodes writes the group, its attributes and its variables.
+func (w *writer) applyNodes(ctx context.Context) error {
+	if w.created() {
 		if _, err := zarr.CreateGroup(ctx, w.store, w.path, zarr.GroupSpec{ZarrFormat: w.format}, &zarr.CreateOptions{Overwrite: w.mode == "w"}); err != nil {
 			return err
 		}
-	case w.create:
-		if _, err := zarr.CreateGroup(ctx, w.store, w.path, zarr.GroupSpec{ZarrFormat: w.format}, nil); err != nil {
-			return err
-		}
+		w.above = true
 	}
 	if w.mode != "r+" {
 		if err := w.writeAttrs(ctx, w.path, w.groupAttrs); err != nil {
 			return err
 		}
 	}
+	if w.stage != nil {
+		// Readers see at once what replaces values in place, so it goes last.
+		inPlace := func(wv *writeVar) int { return b2i(wv.arr != nil && wv.resize == nil) }
+		slices.SortStableFunc(w.vars, func(a, b *writeVar) int { return inPlace(a) - inPlace(b) })
+	}
 	for _, wv := range w.vars {
 		if err := w.setVariable(ctx, wv); err != nil {
 			return fmt.Errorf("%w (variable %q)", err, wv.name)
 		}
+		wv.nd = nil // written: its memory can be used for others
 	}
+	return nil
+}
+
+// applySummaries brings the store's consolidated metadata up to date with
+// what was written.
+func (w *writer) applySummaries(ctx context.Context) error {
 	if w.mode == "r+" {
 		return nil // nothing that consolidated metadata holds changed
+	}
+	if w.stage != nil {
+		w.stage.err = nil
 	}
 	// The summaries below the root first: consolidating the root reads
 	// them in zarr-go before v0.1.0.
 	err := w.refreshSummaries(ctx, w.consolidate)
 	if err == nil && w.consolidate {
-		_, err = zarr.ConsolidateMetadata(ctx, w.store, "")
+		_, err = zarr.ConsolidateMetadata(ctx, w.knowing(), "")
+	}
+	if w.stage != nil {
+		if err != nil && w.stage.err != nil {
+			return fmt.Errorf("geozarr: consolidating the store's metadata: %w", err)
+		}
+		if err := w.stage.publish(ctx, w.path); err != nil {
+			return err
+		}
 	}
 	if err != nil {
 		// Another node of the store, which zarr-go cannot read, is enough.
@@ -407,7 +473,7 @@ func (w *writer) openGroup(ctx context.Context) error {
 			return err
 		default:
 			w.format = g.ZarrFormat()
-			ds, err := Open(ctx, StoreSource(w.store), w.path)
+			ds, err := open(ctx, StoreSource(w.store), w.path, w.opts.AppendDim)
 			if err != nil {
 				return err
 			}
@@ -571,6 +637,9 @@ func (w *writer) leavesAlone(dims []string) bool {
 // not read back with that encoding, which the variable keeps.
 func (w *writer) encodeExisting(v *VariableSpec) (*encVar, error) {
 	old := w.existing.Variables[v.Name]
+	if err := old.decoder.badFill; err != nil {
+		return nil, fmt.Errorf("geozarr: variable %q: %w", v.Name, err)
+	}
 	c := *v
 	c.Encoding = map[string]any{}
 	for k, x := range old.Encoding {
@@ -692,8 +761,9 @@ func joinKey(p, name string) string {
 
 // prepareVariable makes ready what setVariable writes, as
 // ZarrStore.set_variables does: the fill value, the encoded values and
-// attributes, and either the new array, which it creates in a scratch
-// store to check, or the existing array and where to write in it.
+// attributes, and either the new array, which it creates in memory to check
+// it and to take its documents, or the existing array and where to write in
+// it.
 func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, error) {
 	dt := ev.dtype()
 	attrs := ev.attrs.Clone()
@@ -748,17 +818,20 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 	}
 	// A node that is not one of the group's variables, such as a subgroup,
 	// can be in the way.
-	if err := w.checkFree(ctx, ev.name); err != nil {
-		return nil, err
+	taken := w.checkFree(ctx, ev.name)
+	if taken != nil && (w.stage == nil || !errors.Is(taken, zarr.ErrExists)) {
+		return nil, taken
 	}
 	if wv.spec, err = w.arraySpec(ev, nd, fill); err != nil {
 		return nil, err
 	}
 	wv.opts = w.arrayOptions(ev)
-	scratch, err := zarr.CreateArray(ctx, zarr.NewMemoryStore(), wv.path, wv.spec, &zarr.CreateOptions{Options: *wv.opts})
+	mem := zarr.NewMemoryStore()
+	scratch, err := zarr.CreateArray(ctx, trialStore{MemoryStore: mem}, wv.path, wv.spec, &zarr.CreateOptions{Options: *wv.opts})
 	if err != nil {
 		return nil, err
 	}
+	wv.meta = scratch.Metadata()
 	if err := tryCodecs(ctx, scratch, wv); err != nil {
 		return nil, err
 	}
@@ -775,7 +848,66 @@ func (w *writer) prepareVariable(ctx context.Context, ev *encVar) (*writeVar, er
 		}
 		wv.attrs.Set("_ARRAY_DIMENSIONS", dims)
 	}
+	if err := (&writer{store: mem, format: w.format}).writeAttrs(ctx, wv.path, wv.attrs); err != nil {
+		return nil, err
+	}
+	names := []string{"zarr.json"}
+	if w.format == 2 {
+		names = []string{".zattrs", ".zarray"} // the one that makes it a node last
+	}
+	for _, name := range names {
+		key := joinKey(wv.path, name)
+		doc, _, err := mem.Get(ctx, key, zarr.ByteRange{})
+		if err != nil {
+			return nil, err
+		}
+		wv.docs = append(wv.docs, document{key, doc})
+	}
+	// It can be the array itself, from an append that was interrupted.
+	if taken != nil && !w.stage.forget(wv.docs) {
+		return nil, taken
+	}
 	return wv, nil
+}
+
+// createArray stores a new variable's array as prepareVariable has made it.
+// zarr.CreateArray would look for the groups above it, for a node at its
+// path and for what it has just stored, a dozen requests for each array. It
+// is still used for the first array in a group that was there before, since
+// it creates the groups above that are missing, and for stores that cannot
+// list their keys, since it clears the path.
+func (w *writer) createArray(ctx context.Context, wv *writeVar) (*zarr.Array, error) {
+	var arr *zarr.Array
+	var err error
+	if _, lists := w.store.(zarr.ListableStore); lists && w.above {
+		if !w.created() {
+			// Another program can have created it since checkFree looked.
+			if _, ok, err := w.store.Get(ctx, wv.docs[len(wv.docs)-1].key, zarr.ByteRange{}); err != nil {
+				return nil, err
+			} else if ok {
+				return nil, fmt.Errorf("%w: %q", zarr.ErrExists, wv.path)
+			}
+		}
+		for _, d := range wv.docs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := w.store.Set(ctx, d.key, d.doc); err != nil {
+				return nil, err
+			}
+		}
+		arr, err = zarr.NewArrayFromMetadata(wv.meta, zarr.StoreChunks(w.store, wv.path, wv.meta.ChunkKeyEncoding), wv.opts)
+	} else if arr, err = zarr.CreateArray(ctx, w.store, wv.path, wv.spec, &zarr.CreateOptions{Overwrite: w.mode == "w", Options: *wv.opts}); err == nil {
+		w.above = true
+		err = w.writeAttrs(ctx, wv.path, wv.attrs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range wv.docs {
+		w.stored[d.key] = d.doc
+	}
+	return arr, nil
 }
 
 // setVariable creates (or resizes) a variable's array and writes its
@@ -785,10 +917,7 @@ func (w *writer) setVariable(ctx context.Context, wv *writeVar) error {
 	switch {
 	case arr == nil:
 		var err error
-		if arr, err = zarr.CreateArray(ctx, w.store, wv.path, wv.spec, &zarr.CreateOptions{Overwrite: w.mode == "w", Options: *wv.opts}); err != nil {
-			return err
-		}
-		if err := w.writeAttrs(ctx, wv.path, wv.attrs); err != nil {
+		if arr, err = w.createArray(ctx, wv); err != nil {
 			return err
 		}
 	case wv.resize != nil:
@@ -945,13 +1074,37 @@ func encodingChunks(x any, ndim int) ([]uint64, error) {
 	return nil, fmt.Errorf("geozarr: zarr chunk sizes specified in encoding['chunks'] must be an int or a tuple of ints, found %v", x)
 }
 
-// ndarray returns the encoded values as a zarr-go array.
+// ndarray returns the encoded values as a zarr-go array: that of the caller
+// if the encoding does not change them.
 func (v *encVar) ndarray() (*zarr.NDArray, error) {
-	if v.nd != nil {
+	switch {
+	case v.nd != nil && len(v.changes) == 0:
 		return v.nd, nil
-	}
-	if v.col == nil {
+	case v.col == nil:
 		return nil, fmt.Errorf("geozarr: variable %q has values Go cannot store", v.name)
+	case v.nd == nil:
+		return v.col.ndarray(v.shape)
 	}
-	return v.col.ndarray(v.shape)
+	zt, err := v.col.dt.zarrType()
+	if err != nil {
+		return nil, err
+	}
+	in, n, from, to := v.nd.Data, v.nd.Len(), v.nd.DataType.Size, v.col.dt.size
+	out := make([]byte, n*to)
+	block := &zarr.NDArray{Shape: []uint64{0}, DataType: v.nd.DataType}
+	var c column
+	for i := 0; i < n; i += blockSize {
+		k := min(blockSize, n-i)
+		block.Shape[0], block.Data = uint64(k), in[i*from:(i+k)*from]
+		if err := c.load(block, dtypeOf(v.nd.DataType)); err != nil {
+			return nil, err
+		}
+		for _, change := range v.changes {
+			if err := change(&c); err != nil {
+				return nil, err
+			}
+		}
+		c.store(out[i*to:])
+	}
+	return &zarr.NDArray{Shape: v.shape, DataType: zt, Data: out}, nil
 }
