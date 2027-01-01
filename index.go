@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	zarr "github.com/solomonsealed/zarr-go"
@@ -55,7 +57,17 @@ type Index struct {
 	u    []uint64
 	s    []string
 
-	increasing, decreasing, unique bool
+	increasing, decreasing bool
+	unique                 bool // if neither, known after mapLabels
+
+	resolution func() int // findResolution, called once
+
+	// For an index that is neither increasing nor decreasing: how often find
+	// went through every label, and what mapLabels makes to end that.
+	scans    atomic.Int64
+	mapOnce  sync.Once
+	byNumber map[uint64]int
+	byString map[string]int
 }
 
 // Len returns the number of labels.
@@ -198,23 +210,13 @@ func NewIndex(dim string, d *Data) (*Index, error) {
 		return nil, fmt.Errorf("%w: indexing %s values", errUnsupported, t)
 	}
 	ix.increasing, ix.decreasing, ix.unique = true, true, true
-	seen := map[any]bool{}
-	for k := range ix.n {
-		key := ix.key(k)
-		if seen[key] {
-			ix.unique = false
-		}
-		seen[key] = true
-		if k > 0 {
-			c, comparable := ix.cmpAt(k-1, k)
-			if !comparable || c > 0 {
-				ix.increasing = false
-			}
-			if !comparable || c < 0 {
-				ix.decreasing = false
-			}
-		}
+	for k := 1; k < ix.n && (ix.increasing || ix.decreasing); k++ {
+		c, comparable := ix.cmpAt(k-1, k)
+		ix.increasing = ix.increasing && comparable && c <= 0
+		ix.decreasing = ix.decreasing && comparable && c >= 0
+		ix.unique = ix.unique && c != 0
 	}
+	ix.resolution = sync.OnceValue(ix.findResolution)
 	return ix, nil
 }
 
@@ -319,24 +321,45 @@ func scaleCount(count int64, step, den uint64) (int64, bool) {
 	return -int64(q), true
 }
 
-// key returns a map key of label k (NaN labels share one key, as pandas
-// treats them as duplicates).
-func (ix *Index) key(k int) any {
+// mapLabels maps the labels to their positions, and finds out whether they
+// are unique. It keeps no map if they are not. Two NaN are the same label,
+// and so are two NaT, as in pandas.
+func (ix *Index) mapLabels() {
 	switch ix.kind {
-	case 'f':
-		if math.IsNaN(ix.f[k]) {
-			return "NaN"
-		}
-		return ix.f[k]
-	case 'u':
-		return ix.u[k]
 	case 'U':
-		return ix.s[k]
+		ix.byString = positions(ix.s, func(s string) string { return s })
+	case 'f':
+		ix.byNumber = positions(ix.f, floatKey)
+	case 'u':
+		ix.byNumber = positions(ix.u, func(x uint64) uint64 { return x })
+	default:
+		ix.byNumber = positions(ix.i, func(x int64) uint64 { return uint64(x) })
 	}
-	if ix.kind == 'M' && ix.i[k] == nat {
-		return "NaT"
+	ix.unique = ix.byString != nil || ix.byNumber != nil
+}
+
+// positions maps the keys of labels to their positions. It returns nil if two
+// labels have the same key.
+func positions[T any, K comparable](labels []T, key func(T) K) map[K]int {
+	m := map[K]int{}
+	for k, v := range labels {
+		m[key(v)] = k
+		if len(m) <= k {
+			return nil
+		}
 	}
-	return ix.i[k]
+	return m
+}
+
+// floatKey returns the same key for equal floats, and for every NaN.
+func floatKey(f float64) uint64 {
+	switch {
+	case f == 0: // or -0
+		return 0
+	case math.IsNaN(f):
+		f = math.NaN()
+	}
+	return math.Float64bits(f)
 }
 
 // cmpAt compares labels a and b; NaN and NaT are not comparable.
@@ -754,14 +777,61 @@ func (ix *Index) getLoc(v any) (zarr.DimSelector, error) {
 	return ix.getLocLabel(l, v)
 }
 
-// getLocLabel is get_loc of a converted label.
-func (ix *Index) getLocLabel(l label, v any) (zarr.DimSelector, error) {
+// maxScans is how often find goes through all labels of an index that is
+// neither increasing nor decreasing before it maps them. The map takes as
+// long to make as 10 to 40 scans, and more memory than the labels.
+const maxScans = 16
+
+// find returns the positions of the labels equal to l.
+func (ix *Index) find(l label) []int {
 	var hits []int
+	if ix.increasing || ix.decreasing {
+		first, _ := ix.searchsortedMonotonic(l, false)
+		end, _ := ix.searchsortedMonotonic(l, true)
+		for k := first; k < end; k++ {
+			hits = append(hits, k)
+		}
+		return hits
+	}
+	if ix.scans.Add(1) > maxScans {
+		ix.mapOnce.Do(ix.mapLabels)
+		if ix.unique {
+			return ix.lookUp(l)
+		}
+	}
 	for k := range ix.n {
 		if ix.equalAt(k, l) {
 			hits = append(hits, k)
 		}
 	}
+	return hits
+}
+
+// lookUp is find for an index whose labels are mapped.
+func (ix *Index) lookUp(l label) []int {
+	var k int
+	var ok bool
+	switch {
+	case ix.kind == 'U':
+		k, ok = ix.byString[l.str]
+	case ix.kind == 'f':
+		k, ok = ix.byNumber[floatKey(l.num)]
+	case l.big:
+		k, ok = ix.byNumber[l.unum]
+	default:
+		k, ok = ix.byNumber[uint64(l.inum)]
+	}
+	// A label that no label of the index can equal, such as a fraction, may
+	// have the key of another one.
+	if !ok || !ix.equalAt(k, l) {
+		return nil
+	}
+	return []int{k}
+}
+
+// getLocLabel is get_loc of a converted label.
+func (ix *Index) getLocLabel(l label, v any) (zarr.DimSelector, error) {
+	hits := ix.find(l)
 	// pandas returns a position for a single match (even in an index with
 	// duplicates), a slice for a run in an increasing index, and a mask
 	// otherwise.
@@ -780,9 +850,9 @@ func (ix *Index) getLocLabel(l label, v any) (zarr.DimSelector, error) {
 	return zarr.Mask(mask...), nil
 }
 
-// resolution is pandas' DatetimeIndex resolution: the finest one its
+// findResolution is pandas' DatetimeIndex resolution: the finest one its
 // values need.
-func (ix *Index) resolution() int {
+func (ix *Index) findResolution() int {
 	r := resoDay
 	for _, v := range ix.i {
 		if v == nat {
@@ -830,6 +900,10 @@ func (ix *Index) partialDateSlice(l label) (zarr.DimSelector, error) {
 // getIndexer is Index.get_indexer: the position of each label, -1 where
 // there is none.
 func (ix *Index) getIndexer(labels []any, method string, tolerance any) ([]int, error) {
+	if !ix.increasing && !ix.decreasing {
+		ix.mapOnce.Do(ix.mapLabels)
+		ix.scans.Store(maxScans) // find has a map now
+	}
 	if !ix.unique {
 		return nil, fmt.Errorf("geozarr: index %q: reindexing only valid with uniquely valued Index objects", ix.Dim)
 	}
@@ -864,11 +938,8 @@ func (ix *Index) getIndexer(labels []any, method string, tolerance any) ([]int, 
 		}
 		switch method {
 		case "":
-			for k := range ix.n {
-				if ix.equalAt(k, l) {
-					out[j] = k
-					break
-				}
+			if hits := ix.find(l); len(hits) > 0 {
+				out[j] = hits[0]
 			}
 		case "pad", "ffill":
 			out[j] = ix.fill(l, false)

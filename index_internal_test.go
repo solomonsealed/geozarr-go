@@ -6,6 +6,8 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,8 +94,8 @@ func searchsortedScan(ix *Index, l label, right bool) (int, bool) {
 	return 0, false
 }
 
-// fill and searchsortedMonotonic find what scanning every label finds, on
-// increasing, decreasing, duplicate and unsorted indexes of every kind,
+// find, fill and searchsortedMonotonic find what scanning every label finds,
+// on increasing, decreasing, duplicate and unsorted indexes of every kind,
 // for labels on, between and beyond the labels of the index, and of other
 // types.
 func TestFillBisects(t *testing.T) {
@@ -140,6 +142,11 @@ func TestFillBisects(t *testing.T) {
 			"duplicates":            dup,
 			"decreasing duplicates": slices.Clone(dup),
 			"unsorted":              append(slices.Clone(c.values[1:]), c.values[0]),
+			"unsorted duplicates":   append(slices.Clone(dup[1:]), dup[0]),
+		}
+		if missing := map[string]any{"float64": nan, "float32": float32(nan), "datetime64": int64(nat), "timedelta64": int64(nat)}[c.name]; missing != nil {
+			variants["missing labels"] = append(append([]any{missing}, c.values...), missing)
+			variants["one missing label"] = append(slices.Clone(c.values), missing)
 		}
 		slices.Reverse(variants["decreasing"])
 		slices.Reverse(variants["decreasing duplicates"])
@@ -153,12 +160,30 @@ func TestFillBisects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !ix.increasing && !ix.decreasing {
+				ix.mapOnce.Do(ix.mapLabels)
+			}
+			if want := !strings.Contains(name, "duplicates") && name != "missing labels"; ix.unique != want {
+				t.Errorf("%s %s %v: unique %t", c.name, name, values, ix.unique)
+			}
 			for _, v := range labels {
 				l := ix.convert(v)
 				if l.bad {
 					continue
 				}
 				what := fmt.Sprintf("%s %s %v: label %v (%T)", c.name, name, values, v, v)
+				var hits []int
+				for k := range ix.n {
+					if ix.equalAt(k, l) {
+						hits = append(hits, k)
+					}
+				}
+				for _, scans := range []int64{0, maxScans} {
+					ix.scans.Store(scans)
+					if got := ix.find(l); !slices.Equal(got, hits) {
+						t.Errorf("%s: find after %d scans = %v; want %v", what, scans, got, hits)
+					}
+				}
 				for _, right := range []bool{false, true} {
 					got, gotOK := ix.searchsortedMonotonic(l, right)
 					want, wantOK := searchsortedScan(ix, l, right)
@@ -424,4 +449,82 @@ func TestTimedeltaIndexOtherUnits(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Making an index allocates no more for many labels than for few. Only a list
+// of labels, or many lookups, map the labels of an index in no order, and
+// only if none of them appears twice.
+func TestIndexAllocations(t *testing.T) {
+	index := func(n int, label func(k int) int64) *Data {
+		v := make([]int64, n)
+		for k := range v {
+			v[k] = label(k)
+		}
+		a, err := zarr.FromSlice([]uint64{uint64(n)}, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &Data{Values: a}
+	}
+	const few, many = 100, 10_000
+	for order, label := range map[string]func(k int) int64{
+		"increasing": func(k int) int64 { return int64(k) },
+		"decreasing": func(k int) int64 { return int64(-k) },
+		"unsorted":   func(k int) int64 { return int64(k * 7919 % 10_007) },
+	} {
+		allocs := func(n int) float64 {
+			d := index(n, label)
+			return testing.AllocsPerRun(5, func() {
+				ix, err := NewIndex("x", d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if hits := ix.find(intLabel(label(n / 2))); len(hits) != 1 || hits[0] != n/2 {
+					t.Fatalf("%s: found label %d at %v", order, n/2, hits)
+				}
+			})
+		}
+		if a, b := allocs(few), allocs(many); b > a {
+			t.Errorf("%s: %.0f allocations for an index of %d labels, %.0f for %d", order, a, few, b, many)
+		}
+	}
+	ix, err := NewIndex("x", index(many, func(k int) int64 { return int64(k % 5000) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 * maxScans {
+		if hits := ix.find(intLabel(3)); !slices.Equal(hits, []int{3, 5003}) {
+			t.Fatalf("found 3 at %v", hits)
+		}
+	}
+	if ix.byNumber != nil {
+		t.Error("an index with duplicates keeps a map")
+	}
+}
+
+// Several goroutines can look labels up in one unsorted index (run with
+// -race).
+func TestConcurrentLookups(t *testing.T) {
+	a, err := zarr.FromSlice([]uint64{5}, []int64{30, 10, 50, 20, 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix, err := NewIndex("x", &Data{Values: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range maxScans {
+				if hits := ix.find(intLabel(20)); len(hits) != 1 || hits[0] != 3 {
+					t.Errorf("found 20 at %v", hits)
+				}
+			}
+			if pos, err := ix.getIndexer([]any{40, 30, 5}, "", nil); err != nil || !slices.Equal(pos, []int{4, 0, -1}) {
+				t.Errorf("found 40, 30 and 5 at %v, %v", pos, err)
+			}
+		})
+	}
+	wg.Wait()
 }
