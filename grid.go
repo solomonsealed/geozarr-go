@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	zarr "github.com/solomonsealed/zarr-go"
@@ -178,10 +179,16 @@ func (ds *Dataset) grid(ctx context.Context, v *Variable, parents []map[string]a
 		g.coords = true
 		g.coordErr = oneDimensional(cx.Name, len(cx.Dims), cy.Name, len(cy.Dims))
 		if g.coordErr == nil {
-			g.x0, g.x1, g.coordErr = ends(ctx, cx)
-		}
-		if g.coordErr == nil {
-			g.y0, g.y1, g.coordErr = ends(ctx, cy)
+			var x, y [2]float64
+			var errX, errY error
+			var wg sync.WaitGroup
+			wg.Go(func() { x, errX = ds.coordinateEnds(ctx, cx) })
+			wg.Go(func() { y, errY = ds.coordinateEnds(ctx, cy) })
+			wg.Wait()
+			g.x0, g.x1, g.y0, g.y1 = x[0], x[1], y[0], y[1]
+			if g.coordErr = errX; errX == nil {
+				g.coordErr = errY
+			}
 		}
 	}
 	if last != nil {
@@ -253,23 +260,29 @@ func oneDimensional(x string, ndx int, y string, ndy int) error {
 	return nil
 }
 
+// coordinateEnds returns the first and last values of a 1-D coordinate. The
+// variables of a dataset share them, so they are read once.
+func (ds *Dataset) coordinateEnds(ctx context.Context, c *Variable) ([2]float64, error) {
+	return ds.ends.get(ctx, c.Name, func() ([2]float64, error) { return ends(ctx, c) })
+}
+
 // ends reads the first and last values of a 1-D coordinate.
-func ends(ctx context.Context, c *Variable) (float64, float64, error) {
+func ends(ctx context.Context, c *Variable) (v [2]float64, err error) {
 	if len(c.Shape) != 1 || c.Shape[0] == 0 {
-		return 0, 0, fmt.Errorf("%w: unable to determine bounds from coordinates", ErrNoDataInBounds)
+		return v, fmt.Errorf("%w: unable to determine bounds from coordinates", ErrNoDataInBounds)
 	}
 	if dt := c.DataType(); strings.HasPrefix(dt, "datetime") || strings.HasPrefix(dt, "timedelta") {
-		return 0, 0, fmt.Errorf("geozarr: coordinate %q of %s is not numeric", c.Name, dt)
+		return v, fmt.Errorf("geozarr: coordinate %q of %s is not numeric", c.Name, dt)
 	}
 	d, err := c.Read(ctx, zarr.Indices(0, int64(c.Shape[0])-1))
 	if err != nil {
-		return 0, 0, err
+		return v, err
 	}
 	f, err := d.Float64s()
 	if err != nil {
-		return 0, 0, err
+		return v, err
 	}
-	return f[0], f[1], nil
+	return [2]float64{f[0], f[1]}, nil
 }
 
 // spatialDims finds the Y and X dimensions of v.

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -37,9 +36,10 @@ type Dataset struct {
 	src Source
 	// group is the group in the store, nil for a source that has no store.
 	group *zarr.Group
-	// indexes holds the indexes read, or being read, by dimension.
-	indexMu sync.Mutex
-	indexes map[string]*indexLoad
+	// indexes holds the indexes by dimension.
+	indexes loads[*Index]
+	// ends holds the first and last values of coordinates, for Grid.
+	ends loads[[2]float64]
 	// parentAttrs are the attributes of the groups whose proj and spatial
 	// properties the dataset's arrays also inherit (a multiscales level's
 	// layout entry and multiscales group), nearest first.
