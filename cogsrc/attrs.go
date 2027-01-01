@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
 	geotiff "github.com/solomonsealed/geotiff-go"
-	"github.com/solomonsealed/geotiff-go/geokeys"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
@@ -67,8 +65,12 @@ func dataAttrs(img *geotiff.Image, dt zarr.DataType) (map[string]any, error) {
 			attrs[p.many] = vals
 		}
 	}
-	if scale, offset, ok := verticalScale(img); ok { // before the items, as in GDAL
-		attrs["scale_factor"], attrs["add_offset"] = scale, offset
+	// A DEM with a vertical CRS has a scale of 1 and an offset of 0 in its
+	// location tags if it has no other. They would make xarray, and
+	// Variable.Read, decode its integers to floats.
+	if attrs["scale_factor"] == 1.0 && attrs["add_offset"] == 0.0 {
+		delete(attrs, "scale_factor")
+		delete(attrs, "add_offset")
 	}
 
 	descs, units, heights := make([]any, n), make([]any, n), verticalUnit(img)
@@ -101,36 +103,6 @@ func dataAttrs(img *geotiff.Image, dt zarr.DataType) (map[string]any, error) {
 	attrs["coordinates"] = gridMappingVar
 	attrs["grid_mapping"] = gridMappingVar
 	return attrs, nil
-}
-
-// verticalScale returns the scale and offset in the Z values of
-// ModelPixelScale and ModelTiepoint. For one band with a vertical CRS, GDAL
-// stores them there and not as metadata items. ok is false if they are 1 and
-// 0, and for a scale of 0, which files with a 2-D location have. GDAL does not
-// read them with GeoTIFF 1.0 keys, whose vertical CRS it leaves out.
-func verticalScale(img *geotiff.Image) (scale, offset float64, ok bool) {
-	keys := img.GeoKeys()
-	if keys == nil || img.Bands() != 1 || keys.Version == 1 && keys.Revision == 1 && keys.Minor == 0 {
-		return 0, 0, false
-	}
-	c := keys.CRS()
-	vertical := max(c.VerticalCRS, c.VerticalDatum, c.VerticalUnits)
-	if vertical == 0 || vertical > geokeys.UserDefined || c.ProjectedCRS == 0 && c.GeodeticCRS == 0 {
-		return 0, 0, false
-	}
-	pixel, _ := img.Tag(geotiff.TagModelPixelScale)
-	tie, _ := img.Tag(geotiff.TagModelTiepoint)
-	s, p := pixel.Floats(), tie.Floats()
-	if len(s) < 3 || slices.Contains(s[:3], 0) || len(p) < 6 {
-		return 0, 0, false
-	}
-	scale, offset = s[2], p[5]-float64(p[2]*s[2])
-	for _, v := range []float64{scale, offset} {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return 0, 0, false
-		}
-	}
-	return scale, offset, scale != 1 || offset != 0
 }
 
 func allEqual(v []any) bool {

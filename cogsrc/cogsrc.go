@@ -43,8 +43,8 @@
 // choose and open them.
 //
 // Unlike rioxarray, cogsrc adds scale_factor and add_offset only when the
-// file has them (rioxarray adds 1 and 0 to every raster, which makes
-// xarray decode integers to floats), does not scale the values of bands
+// file has others than 1 and 0 (rioxarray adds these to every raster, which
+// makes xarray decode integers to floats), does not scale the values of bands
 // whose scales or offsets differ (the attributes scales and offsets list
 // them), drops the band dimension of a one-band image, and gives a rotated
 // transform no coordinates (rioxarray computes 2-D xc and yc). Internal
