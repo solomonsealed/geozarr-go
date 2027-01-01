@@ -409,6 +409,7 @@ func scaledTIFF(bands int, tags map[uint16]any) []byte {
 func TestVerticalScale(t *testing.T) {
 	const items = `<GDALMetadata><Item name="OFFSET" sample="0" role="offset">9</Item><Item name="SCALE" sample="0" role="scale">0.3</Item>` +
 		`<Item name="OFFSET" sample="1" role="offset">9</Item><Item name="SCALE" sample="1" role="scale">0.3</Item></GDALMetadata>` + "\x00"
+	const none = `<GDALMetadata><Item name="OFFSET" sample="0" role="offset">0</Item><Item name="SCALE" sample="0" role="scale">1</Item></GDALMetadata>` + "\x00"
 	compound := []uint16{1, 1, 1, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32633, 4096, 0, 1, 5709}
 	horizontal := append([]uint16{1, 1, 1, 3}, compound[4:16]...)
 	version1 := append([]uint16{1, 1, 0}, compound[3:]...)
@@ -432,6 +433,7 @@ func TestVerticalScale(t *testing.T) {
 		{"tags and items", 1, compound, z(0.1), at(0, 5), items, 0.1, 5.0},
 		{"items", 1, compound, z(0), at(0, 0), items, 0.3, 9.0},
 		{"two bands", 2, compound, z(0.1), at(0, 5), items, 0.3, 9.0},
+		{"items of 1 and 0", 1, horizontal, z(0), at(0, 0), none, nil, nil}, // GDAL reads 1 and 0
 		{"no vertical CRS", 1, horizontal, z(0.1), at(0, 5), "", nil, nil},
 		{"GeoTIFF 1.0", 1, version1, z(0.1), at(0, 5), "", nil, nil},
 		// GDAL reads a scale of 0 and not a number, which leave no value.
