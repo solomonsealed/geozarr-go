@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,56 +75,83 @@ type Index struct {
 // Len returns the number of labels.
 func (ix *Index) Len() int { return ix.n }
 
-// An indexLoad is an index being read, or read: done is closed when the
-// read ends, leaving ix nil if it failed.
-type indexLoad struct {
-	done chan struct{}
-	ix   *Index
-}
-
 // Index returns the index of dimension dim, read from its coordinate. It
 // may be called from several goroutines: the first call for a dimension
 // reads the coordinate and the others wait for it, or read it themselves
 // if that read fails (its context may have been cancelled).
 func (ds *Dataset) Index(ctx context.Context, dim string) (*Index, error) {
+	return ds.indexes.get(ctx, dim, func() (*Index, error) { return ds.readIndex(ctx, dim) })
+}
+
+// loads holds values that are read once, by name. Its zero value is empty.
+type loads[T any] struct {
+	mu sync.Mutex
+	m  map[string]*load[T]
+}
+
+// A load is a value being read, or read: done is closed when the read ends,
+// and ok tells whether it succeeded.
+type load[T any] struct {
+	done  chan struct{}
+	value T
+	ok    bool
+}
+
+// get returns the value of name. The first call reads it and the others wait
+// for that. A read that fails is forgotten, and each of them reads it itself.
+func (l *loads[T]) get(ctx context.Context, name string, read func() (T, error)) (T, error) {
 	for {
-		ds.indexMu.Lock()
-		ld, loading := ds.indexes[dim]
+		l.mu.Lock()
+		ld, loading := l.m[name]
 		if !loading {
-			if ds.indexes == nil {
-				ds.indexes = map[string]*indexLoad{}
+			if l.m == nil {
+				l.m = map[string]*load[T]{}
 			}
-			ld = &indexLoad{done: make(chan struct{})}
-			ds.indexes[dim] = ld
+			ld = &load[T]{done: make(chan struct{})}
+			l.m[name] = ld
 		}
-		ds.indexMu.Unlock()
+		l.mu.Unlock()
 		if !loading {
-			return ds.loadIndex(ctx, dim, ld)
+			return l.read(name, ld, read)
 		}
 		select {
 		case <-ld.done:
-			if ld.ix != nil {
-				return ld.ix, nil
+			if ld.ok {
+				return ld.value, nil
 			}
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			var none T
+			return none, ctx.Err()
 		}
 	}
 }
 
-// loadIndex reads the index of dimension dim for ld, forgetting ld if
-// the read fails so that a later call reads it again.
-func (ds *Dataset) loadIndex(ctx context.Context, dim string, ld *indexLoad) (ix *Index, err error) {
-	defer func() {
-		ds.indexMu.Lock()
-		if ix == nil {
-			delete(ds.indexes, dim)
+// ready returns the value of name if it has been read.
+func (l *loads[T]) ready(name string) (v T, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if ld := l.m[name]; ld != nil && ld.ok {
+		return ld.value, true
+	}
+	return v, false
+}
+
+func (l *loads[T]) read(name string, ld *load[T], read func() (T, error)) (T, error) {
+	defer func() { // also if read panics
+		l.mu.Lock()
+		if !ld.ok {
+			delete(l.m, name)
 		}
-		ld.ix = ix
-		ds.indexMu.Unlock()
+		l.mu.Unlock()
 		close(ld.done)
 	}()
-	return ds.readIndex(ctx, dim)
+	v, err := read()
+	if err == nil {
+		l.mu.Lock()
+		ld.value, ld.ok = v, true
+		l.mu.Unlock()
+	}
+	return v, err
 }
 
 // readIndex reads the index of dimension dim.
@@ -1249,21 +1278,34 @@ func toAnyList[T any](v []T) []any {
 // dropped, unless the label matches a run of equal labels or is a partial
 // date string), a list of labels, a LabelSlice, or a []bool mask. The
 // result maps the dimensions to zarr-go selectors, for Variable.Read via
-// Selectors. It may be called from several goroutines.
+// Selectors. It reads the coordinates that it needs at the same time, and may
+// be called from several goroutines.
 func (ds *Dataset) Sel(ctx context.Context, labels map[string]any, opts *SelOptions) (map[string]zarr.DimSelector, error) {
 	if opts == nil {
 		opts = &SelOptions{}
 	}
-	out := map[string]zarr.DimSelector{}
-	for dim, v := range labels {
+	dims := slices.Sorted(maps.Keys(labels))
+	for _, dim := range dims {
 		if _, ok := ds.Dims[dim]; !ok {
 			return nil, fmt.Errorf("geozarr: %q is not a dimension", dim)
 		}
-		ix, err := ds.Index(ctx, dim)
-		if err != nil {
-			return nil, err
+	}
+	indexes, errs := make([]*Index, len(dims)), make([]error, len(dims))
+	var wg sync.WaitGroup
+	for i, dim := range dims {
+		if ix, ok := ds.indexes.ready(dim); ok {
+			indexes[i] = ix
+			continue
 		}
-		sel, err := ix.sel(v, *opts)
+		wg.Go(func() { indexes[i], errs[i] = ds.Index(ctx, dim) })
+	}
+	wg.Wait()
+	out := map[string]zarr.DimSelector{}
+	for i, dim := range dims {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+		sel, err := indexes[i].sel(labels[dim], *opts)
 		if err != nil {
 			return nil, err
 		}
